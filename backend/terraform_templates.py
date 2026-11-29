@@ -13,18 +13,30 @@ Other shapes still go through the LLM generator. The output has the same
 structure as the LLM agent's response ({"files": {...},
 "resource_specifications": [...]}) and passes the same validation.
 
+Infrastructure profiles (context["infra_profile"], see infra_profiles.py):
+  * "basic"    — default VPC, one task / server, single-AZ data services.
+  * "scalable" — dedicated VPC over 2 AZs (public + private subnets, NAT),
+                 ECS service of 2-10 tasks with CPU/memory autoscaling,
+                 Multi-AZ RDS, Redis replication group, 2-node DocumentDB,
+                 backups, encryption, CloudWatch alarms, CloudFront HTTPS edge.
+
+Portable output (context["portable"]):
+  Project analysis renders Terraform before any deployment exists, so names
+  use var.name_prefix and the provider uses var.aws_region. Planning reuses
+  those files unchanged and supplies both values in terraform.tfvars.
+
 Static hosting modes (context["static_hosting"]):
   * "cloudfront" (default) — private bucket behind CloudFront, HTTPS.
   * "s3_website" — public S3 website endpoint, HTTP only. For accounts where
     AWS has not yet enabled CloudFront.
 
 Apply-time choices made for speed:
-  * ECS service starts at desired_count = 0; the deploy step scales it to 1
-    after the image is pushed, so ECS never cycles failing tasks while the
-    repository is still empty.
+  * ECS service starts at desired_count = 0; the deploy step scales it to
+    the profile's minimum (output ecs_min_tasks) after the image is pushed,
+    so ECS never cycles failing tasks while the repository is still empty.
   * Short target-group health checks and deregistration delay.
-  * RDS without Multi-AZ, Performance Insights or enhanced monitoring; no
-    automated backups outside production (skips the initial backup).
+  * Basic RDS without Multi-AZ, Performance Insights or enhanced monitoring;
+    no automated backups outside production (skips the initial backup).
   * CloudFront `wait_for_deployment = false`: Terraform returns as soon as
     the distribution is accepted instead of waiting for edge propagation.
 """
@@ -44,6 +56,13 @@ _ALL_VIEWER_EXCEPT_HOST = "b689b0a8-53d0-40ab-baf2-68738e2966ac"
 STATIC_HOSTING_CLOUDFRONT = "cloudfront"
 STATIC_HOSTING_S3_WEBSITE = "s3_website"
 
+# resource_name_prefix value for portable (analysis-time) output.
+PORTABLE_PREFIX = "${var.name_prefix}"
+
+# Scalable ECS service bounds.
+SCALABLE_MIN_TASKS = 2
+SCALABLE_MAX_TASKS = 10
+
 
 def _targets(context: dict[str, Any]) -> set[str]:
     strategy = context.get("strategy")
@@ -62,7 +81,29 @@ def _spec(kind: str, name: str, components: list[str], purpose: str) -> dict[str
     return {"type": kind, "name": name, "components": components, "purpose": purpose}
 
 
-def _providers(region: str) -> str:
+def is_scalable(context: dict[str, Any]) -> bool:
+    return str(context.get("infra_profile") or "") == "scalable"
+
+
+def _production(context: dict[str, Any]) -> bool:
+    return str((context.get("deployment") or {}).get("environment") or "") == "production"
+
+
+def _providers(context: dict[str, Any]) -> str:
+    if context.get("portable"):
+        region_expr = "var.aws_region"
+        variables = '''
+variable "aws_region" {
+  type = string
+}
+
+variable "name_prefix" {
+  type = string
+}
+'''
+    else:
+        region_expr = '"' + str((context.get("deployment") or {}).get("region") or "") + '"'
+        variables = ""
     return f'''terraform {{
   required_providers {{
     aws = {{
@@ -73,9 +114,11 @@ def _providers(region: str) -> str:
 }}
 
 provider "aws" {{
-  region = "{region}"
+  region = {region_expr}
 }}
-'''
+
+data "aws_region" "current" {{}}
+{variables}'''
 
 
 def _outputs(outputs: dict[str, str]) -> str:
@@ -89,29 +132,188 @@ def render(context: dict[str, Any]) -> Optional[dict[str, Any]]:
         return None
     if targets == {"s3_cloudfront"}:
         return render_static_site(context)
-    vpcs = (context.get("aws_discovery") or {}).get("vpcs") or []
-    if "ec2" in targets and targets <= {"ec2", "rds", "documentdb"} and any(v.get("is_default") for v in vpcs):
+    if "ec2" in targets and targets <= {"ec2", "rds", "documentdb"} and has_default_vpc(context):
         return render_ec2(context)
     if template_applies(context):
         return render_ecs_fargate(context)
     return None
 
 
-def template_applies(context: dict[str, Any]) -> bool:
-    """ECS Fargate (+ ECR, RDS, static frontend) in an account with a default VPC."""
-    targets = _targets(context)
+def has_default_vpc(context: dict[str, Any]) -> bool:
+    """Portable (analysis-time) output assumes one; planning re-checks it
+    against AWS discovery before reusing files that read the default VPC."""
+    if context.get("portable"):
+        return True
     vpcs = (context.get("aws_discovery") or {}).get("vpcs") or []
+    return any(v.get("is_default") for v in vpcs)
+
+
+def template_applies(context: dict[str, Any]) -> bool:
+    """ECS Fargate (+ ECR, RDS, static frontend). Basic needs the account's
+    default VPC; scalable creates its own network."""
+    targets = _targets(context)
     return (
         "ecs_fargate" in targets
         and targets <= {"ecs_fargate", "ecr", "rds", "documentdb", "s3_cloudfront"}
-        and any(v.get("is_default") for v in vpcs)
+        and (is_scalable(context) or has_default_vpc(context))
         and bool(context.get("resource_name_prefix"))
     )
 
 
+# ── Network ───────────────────────────────────────────────────────────────────
+
+_DEFAULT_NETWORK = {
+    "vpc": "data.aws_vpc.default.id",
+    "public_subnets": "data.aws_subnets.default.ids",
+    "private_subnets": "data.aws_subnets.default.ids",
+    "public_ip": "true",
+}
+
+_DEFAULT_NETWORK_HCL = '''data "aws_vpc" "default" {
+  default = true
+}
+
+data "aws_subnets" "default" {
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_vpc.default.id]
+  }
+  filter {
+    name   = "default-for-az"
+    values = ["true"]
+  }
+}
+'''
+
+
+def _network(context: dict[str, Any]) -> tuple[str, list, dict[str, str]]:
+    """(hcl, specs, refs). refs: vpc, public_subnets, private_subnets, public_ip."""
+    if not is_scalable(context):
+        return _DEFAULT_NETWORK_HCL, [], dict(_DEFAULT_NETWORK)
+    prefix = context["resource_name_prefix"]
+    hcl = f'''data "aws_availability_zones" "available" {{
+  state = "available"
+}}
+
+resource "aws_vpc" "main" {{
+  cidr_block           = "10.0.0.0/16"
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+  tags = {{
+    Name = "{prefix}-vpc"
+  }}
+}}
+
+resource "aws_internet_gateway" "main" {{
+  vpc_id = aws_vpc.main.id
+  tags = {{
+    Name = "{prefix}-igw"
+  }}
+}}
+
+resource "aws_subnet" "public" {{
+  count                   = 2
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = cidrsubnet(aws_vpc.main.cidr_block, 8, count.index)
+  availability_zone       = data.aws_availability_zones.available.names[count.index]
+  map_public_ip_on_launch = true
+  tags = {{
+    Name = "{prefix}-public-${{count.index + 1}}"
+  }}
+}}
+
+resource "aws_subnet" "private" {{
+  count             = 2
+  vpc_id            = aws_vpc.main.id
+  cidr_block        = cidrsubnet(aws_vpc.main.cidr_block, 8, count.index + 10)
+  availability_zone = data.aws_availability_zones.available.names[count.index]
+  tags = {{
+    Name = "{prefix}-private-${{count.index + 1}}"
+  }}
+}}
+
+resource "aws_eip" "nat" {{
+  domain = "vpc"
+  tags = {{
+    Name = "{prefix}-nat"
+  }}
+}}
+
+resource "aws_nat_gateway" "main" {{
+  allocation_id = aws_eip.nat.id
+  subnet_id     = aws_subnet.public[0].id
+  depends_on    = [aws_internet_gateway.main]
+  tags = {{
+    Name = "{prefix}-nat"
+  }}
+}}
+
+resource "aws_route_table" "public" {{
+  vpc_id = aws_vpc.main.id
+  route {{
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.main.id
+  }}
+  tags = {{
+    Name = "{prefix}-public"
+  }}
+}}
+
+resource "aws_route_table_association" "public" {{
+  count          = 2
+  subnet_id      = aws_subnet.public[count.index].id
+  route_table_id = aws_route_table.public.id
+}}
+
+resource "aws_route_table" "private" {{
+  vpc_id = aws_vpc.main.id
+  route {{
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.main.id
+  }}
+  tags = {{
+    Name = "{prefix}-private"
+  }}
+}}
+
+resource "aws_route_table_association" "private" {{
+  count          = 2
+  subnet_id      = aws_subnet.private[count.index].id
+  route_table_id = aws_route_table.private.id
+}}
+
+resource "aws_vpc_endpoint" "s3" {{
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.${{data.aws_region.current.name}}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.private.id]
+}}
+'''
+    specs = [
+        _spec("aws_vpc", "main", ["network"], "Dedicated VPC"),
+        _spec("aws_internet_gateway", "main", ["network"], "Internet access for public subnets"),
+        _spec("aws_subnet", "public", ["network"], "Public subnets in 2 AZs (load balancer, NAT)"),
+        _spec("aws_subnet", "private", ["network"], "Private subnets in 2 AZs (application, data)"),
+        _spec("aws_eip", "nat", ["network"], "NAT gateway address"),
+        _spec("aws_nat_gateway", "main", ["network"], "Outbound internet for private subnets"),
+        _spec("aws_route_table", "public", ["network"], "Public routing"),
+        _spec("aws_route_table_association", "public", ["network"], "Public subnet routing"),
+        _spec("aws_route_table", "private", ["network"], "Private routing through NAT"),
+        _spec("aws_route_table_association", "private", ["network"], "Private subnet routing"),
+        _spec("aws_vpc_endpoint", "s3", ["network"], "S3 gateway endpoint (image layers bypass NAT)"),
+    ]
+    return hcl, specs, {
+        "vpc": "aws_vpc.main.id",
+        "public_subnets": "aws_subnet.public[*].id",
+        "private_subnets": "aws_subnet.private[*].id",
+        "public_ip": "false",
+    }
+
+
 # ── Static site ───────────────────────────────────────────────────────────────
 
-def _site_block(prefix: str, hosting: str, components: list[str]) -> tuple[str, list, dict, str]:
+def _site_block(prefix: str, hosting: str, components: list[str],
+                scalable: bool = False) -> tuple[str, list, dict, str]:
     """Bucket + hosting resources. Returns (hcl, specs, outputs, site_url_expr).
 
     Both modes use the same bucket address and name prefix, so switching
@@ -136,6 +338,16 @@ resource "aws_s3_bucket_ownership_controls" "site" {{
         _spec("aws_s3_bucket_policy", "site", components, "Read access for the site"),
     ]
     outputs = {"s3_bucket_name": "aws_s3_bucket.site.bucket"}
+    if scalable:
+        hcl += '''
+resource "aws_s3_bucket_versioning" "site" {
+  bucket = aws_s3_bucket.site.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+'''
+        specs.append(_spec("aws_s3_bucket_versioning", "site", components, "Keep previous site versions"))
 
     if hosting == STATIC_HOSTING_S3_WEBSITE:
         hcl += '''
@@ -268,11 +480,12 @@ resource "aws_s3_bucket_policy" "site" {{
 def render_static_site(context: dict[str, Any]) -> dict[str, Any]:
     prefix = context["resource_name_prefix"]
     hosting = context.get("static_hosting") or STATIC_HOSTING_CLOUDFRONT
-    hcl, specs, outputs, site_url = _site_block(prefix, hosting, _components(context, "frontend"))
+    hcl, specs, outputs, site_url = _site_block(
+        prefix, hosting, _components(context, "frontend"), is_scalable(context),
+    )
     outputs["frontend_url"] = f'"{site_url}"'
-    region = (context.get("deployment") or {}).get("region")
     return {
-        "files": {"main.tf": hcl + _outputs(outputs), "providers.tf": _providers(region)},
+        "files": {"main.tf": hcl + _outputs(outputs), "providers.tf": _providers(context)},
         "resource_specifications": specs,
     }
 
@@ -280,8 +493,28 @@ def render_static_site(context: dict[str, Any]) -> dict[str, Any]:
 # ── Shared: managed database ──────────────────────────────────────────────────
 
 def _database_block(prefix: str, database: dict[str, Any], production: bool,
-                    client_sg: str) -> tuple[str, list, dict]:
-    """RDS instance reachable only from security group `client_sg`."""
+                    client_sg: str, net: dict[str, str],
+                    scalable: bool = False) -> tuple[str, list, dict]:
+    """RDS instance reachable only from security group `client_sg`.
+
+    Scalable: Multi-AZ standby, 7-day backups, encrypted storage that grows
+    automatically up to 100 GB.
+    """
+    if scalable:
+        sizing = '''  instance_class               = "db.t4g.small"
+  allocated_storage            = 20
+  max_allocated_storage        = 100
+  storage_type                 = "gp3"
+  storage_encrypted            = true
+  multi_az                     = true
+  backup_retention_period      = 7
+  copy_tags_to_snapshot        = true'''
+    else:
+        sizing = f'''  instance_class               = "db.t4g.micro"
+  allocated_storage            = 20
+  storage_type                 = "gp3"
+  multi_az                     = false
+  backup_retention_period      = {1 if production else 0}'''
     hcl = f'''
 variable "db_username" {{
   type = string
@@ -298,13 +531,13 @@ variable "db_name" {{
 
 resource "aws_db_subnet_group" "db" {{
   name       = "{prefix}-db"
-  subnet_ids = data.aws_subnets.default.ids
+  subnet_ids = {net["private_subnets"]}
 }}
 
 resource "aws_security_group" "db" {{
   name        = "{prefix}-db"
   description = "Database, reachable only from the application"
-  vpc_id      = data.aws_vpc.default.id
+  vpc_id      = {net["vpc"]}
 
   ingress {{
     from_port       = {database["port"]}
@@ -318,17 +551,13 @@ resource "aws_db_instance" "db" {{
   identifier                   = "{prefix}-db"
   engine                       = "{database["engine"]}"
   engine_version               = "{database["version"]}"
-  instance_class               = "db.t4g.micro"
-  allocated_storage            = 20
-  storage_type                 = "gp3"
+{sizing}
   db_name                      = var.db_name
   username                     = var.db_username
   password                     = var.db_password
   db_subnet_group_name         = aws_db_subnet_group.db.name
   vpc_security_group_ids       = [aws_security_group.db.id]
   publicly_accessible          = false
-  multi_az                     = false
-  backup_retention_period      = {1 if production else 0}
   performance_insights_enabled = false
   monitoring_interval          = 0
   apply_immediately            = true
@@ -340,7 +569,8 @@ resource "aws_db_instance" "db" {{
     specs = [
         _spec("aws_db_subnet_group", "db", ["database"], "Database subnets"),
         _spec("aws_security_group", "db", ["database"], "Database ingress from the application"),
-        _spec("aws_db_instance", "db", ["database"], f"Managed {database['engine']}"),
+        _spec("aws_db_instance", "db", ["database"],
+              f"Managed {database['engine']}" + (" (Multi-AZ)" if scalable else "")),
     ]
     return hcl, specs, {"db_endpoint": "aws_db_instance.db.address"}
 
@@ -354,13 +584,17 @@ MONGO_ENV_NAMES = ("MONGODB_URI", "MONGO_URI", "MONGO_URL", "MONGODB_URL")
 MONGO_URI_OPTIONS = "replicaSet=rs0&readPreference=secondaryPreferred&retryWrites=false&authSource=admin"
 
 
-def _documentdb_block(prefix: str, production: bool, client_sg: str) -> tuple[str, list, dict, str]:
+def _documentdb_block(prefix: str, production: bool, client_sg: str,
+                      net: dict[str, str], scalable: bool = False) -> tuple[str, list, dict, str]:
     """MongoDB-compatible DocumentDB cluster reachable only from `client_sg`.
 
     TLS is turned off (parameter group) so any MongoDB driver connects without
     AWS's CA bundle; the cluster is private and admits only the app's
-    security group. Returns (hcl, specs, outputs, connection_uri_expression).
+    security group. Scalable runs two instances in different AZs.
+    Returns (hcl, specs, outputs, connection_uri_expression).
     """
+    instances = 2 if scalable else 1
+    retention = 7 if (production or scalable) else 1
     hcl = f'''
 variable "docdb_username" {{
   type = string
@@ -377,13 +611,13 @@ variable "docdb_name" {{
 
 resource "aws_docdb_subnet_group" "mongo" {{
   name       = "{prefix}-mongo"
-  subnet_ids = data.aws_subnets.default.ids
+  subnet_ids = {net["private_subnets"]}
 }}
 
 resource "aws_security_group" "mongo" {{
   name        = "{prefix}-mongo"
   description = "DocumentDB, reachable only from the application"
-  vpc_id      = data.aws_vpc.default.id
+  vpc_id      = {net["vpc"]}
 
   ingress {{
     from_port       = 27017
@@ -413,14 +647,15 @@ resource "aws_docdb_cluster" "mongo" {{
   vpc_security_group_ids          = [aws_security_group.mongo.id]
   db_cluster_parameter_group_name = aws_docdb_cluster_parameter_group.mongo.name
   storage_encrypted               = true
-  backup_retention_period         = {7 if production else 1}
+  backup_retention_period         = {retention}
   skip_final_snapshot             = true
   deletion_protection             = false
   apply_immediately               = true
 }}
 
 resource "aws_docdb_cluster_instance" "mongo" {{
-  identifier         = "{prefix}-mongo-1"
+  count              = {instances}
+  identifier         = "{prefix}-mongo-${{count.index + 1}}"
   cluster_identifier = aws_docdb_cluster.mongo.id
   instance_class     = "db.t4g.medium"
   apply_immediately  = true
@@ -431,11 +666,82 @@ resource "aws_docdb_cluster_instance" "mongo" {{
         _spec("aws_security_group", "mongo", ["database"], "DocumentDB ingress from the application"),
         _spec("aws_docdb_cluster_parameter_group", "mongo", ["database"], "DocumentDB settings (TLS off, private)"),
         _spec("aws_docdb_cluster", "mongo", ["database"], "MongoDB-compatible database cluster"),
-        _spec("aws_docdb_cluster_instance", "mongo", ["database"], "DocumentDB instance"),
+        _spec("aws_docdb_cluster_instance", "mongo", ["database"], f"DocumentDB instances ({instances})"),
     ]
     uri = ("mongodb://${var.docdb_username}:${var.docdb_password}@${aws_docdb_cluster.mongo.endpoint}:27017/"
            "${var.docdb_name}?" + MONGO_URI_OPTIONS)
     return hcl, specs, {"mongodb_endpoint": "aws_docdb_cluster.mongo.endpoint"}, uri
+
+
+# ── Shared: Redis (ElastiCache) ───────────────────────────────────────────────
+
+def _redis_block(prefix: str, client_sg: str, net: dict[str, str],
+                 scalable: bool) -> tuple[str, list, dict, str]:
+    """Redis reachable only from `client_sg`. Returns (hcl, specs, outputs, url).
+
+    Basic: one cache node. Scalable: primary + replica in different AZs with
+    automatic failover (in-transit encryption stays off so redis:// works).
+    """
+    hcl = f'''
+resource "aws_elasticache_subnet_group" "cache" {{
+  name       = "{prefix}-cache"
+  subnet_ids = {net["private_subnets"]}
+}}
+
+resource "aws_security_group" "cache" {{
+  name        = "{prefix}-cache"
+  description = "Redis, reachable only from the application"
+  vpc_id      = {net["vpc"]}
+
+  ingress {{
+    from_port       = 6379
+    to_port         = 6379
+    protocol        = "tcp"
+    security_groups = [aws_security_group.{client_sg}.id]
+  }}
+}}
+'''
+    specs = [
+        _spec("aws_elasticache_subnet_group", "cache", ["cache"], "Cache subnets"),
+        _spec("aws_security_group", "cache", ["cache"], "Cache ingress from app"),
+    ]
+    if scalable:
+        hcl += f'''
+resource "aws_elasticache_replication_group" "cache" {{
+  replication_group_id       = "{prefix}-cache"
+  description                = "{prefix} Redis"
+  engine                     = "redis"
+  node_type                  = "cache.t4g.small"
+  num_cache_clusters         = 2
+  automatic_failover_enabled = true
+  multi_az_enabled           = true
+  port                       = 6379
+  subnet_group_name          = aws_elasticache_subnet_group.cache.name
+  security_group_ids         = [aws_security_group.cache.id]
+  at_rest_encryption_enabled = true
+  snapshot_retention_limit   = 3
+  apply_immediately          = true
+}}
+'''
+        specs.append(_spec("aws_elasticache_replication_group", "cache", ["cache"],
+                           "Managed Redis with a replica and automatic failover"))
+        address = "aws_elasticache_replication_group.cache.primary_endpoint_address"
+    else:
+        hcl += f'''
+resource "aws_elasticache_cluster" "cache" {{
+  cluster_id         = "{prefix}-cache"
+  engine             = "redis"
+  node_type          = "cache.t4g.micro"
+  num_cache_nodes    = 1
+  port               = 6379
+  subnet_group_name  = aws_elasticache_subnet_group.cache.name
+  security_group_ids = [aws_security_group.cache.id]
+  apply_immediately  = true
+}}
+'''
+        specs.append(_spec("aws_elasticache_cluster", "cache", ["cache"], "Managed Redis"))
+        address = "aws_elasticache_cluster.cache.cache_nodes[0].address"
+    return hcl, specs, {"redis_endpoint": address}, "redis://${" + address + "}:6379/0"
 
 
 # ── Server (EC2, configured by Ansible) ───────────────────────────────────────
@@ -446,14 +752,17 @@ def render_ec2(context: dict[str, Any]) -> dict[str, Any]:
     Terraform only creates the machine; ansible_engine installs the runtime,
     the app, systemd and nginx. SSH is opened only to the worker's IP
     (var.admin_cidr) with a per-deployment key (var.ssh_public_key); both
-    are supplied by the platform in terraform.tfvars.
+    are supplied by the platform in terraform.tfvars. The server always runs
+    in the default VPC; the scalable profile still makes its data services
+    highly available.
     """
     prefix = context["resource_name_prefix"]
-    region = (context.get("deployment") or {}).get("region")
     services = set(context.get("required_data_services") or [])
     database = next((_RDS_ENGINES[s] for s in ("postgres", "mysql") if s in services), None)
-    production = str((context.get("deployment") or {}).get("environment") or "") == "production"
+    production = _production(context)
+    scalable = is_scalable(context)
     components = _components(context, "app")
+    net = dict(_DEFAULT_NETWORK)
 
     main_tf = f'''variable "ssh_public_key" {{
   type = string
@@ -463,21 +772,7 @@ variable "admin_cidr" {{
   type = string
 }}
 
-data "aws_vpc" "default" {{
-  default = true
-}}
-
-data "aws_subnets" "default" {{
-  filter {{
-    name   = "vpc-id"
-    values = [data.aws_vpc.default.id]
-  }}
-  filter {{
-    name   = "default-for-az"
-    values = ["true"]
-  }}
-}}
-
+{_DEFAULT_NETWORK_HCL}
 data "aws_ssm_parameter" "ubuntu" {{
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
 }}
@@ -516,7 +811,7 @@ resource "aws_security_group" "server" {{
 
 resource "aws_instance" "server" {{
   ami                         = data.aws_ssm_parameter.ubuntu.value
-  instance_type               = "t3.small"
+  instance_type               = "{"t3.medium" if scalable else "t3.small"}"
   subnet_id                   = data.aws_subnets.default.ids[0]
   vpc_security_group_ids      = [aws_security_group.server.id]
   key_name                    = aws_key_pair.server.key_name
@@ -524,7 +819,7 @@ resource "aws_instance" "server" {{
 
   root_block_device {{
     volume_type = "gp3"
-    volume_size = 20
+    volume_size = {30 if scalable else 20}
     encrypted   = true
   }}
 
@@ -557,18 +852,18 @@ resource "aws_eip" "server" {{
         "instance_public_ip": "aws_eip.server.public_ip",
     }
     if database:
-        db_hcl, db_specs, db_outputs = _database_block(prefix, database, production, "server")
+        db_hcl, db_specs, db_outputs = _database_block(prefix, database, production, "server", net, scalable)
         main_tf += db_hcl
         specs += db_specs
         outputs.update(db_outputs)
     if "mongodb" in services:
         # The connection string is written to the app environment by Ansible.
-        mongo_hcl, mongo_specs, mongo_outputs, _ = _documentdb_block(prefix, production, "server")
+        mongo_hcl, mongo_specs, mongo_outputs, _ = _documentdb_block(prefix, production, "server", net, scalable)
         main_tf += mongo_hcl
         specs += mongo_specs
         outputs.update(mongo_outputs)
     return {
-        "files": {"main.tf": main_tf + _outputs(outputs), "providers.tf": _providers(region)},
+        "files": {"main.tf": main_tf + _outputs(outputs), "providers.tf": _providers(context)},
         "resource_specifications": specs,
     }
 
@@ -620,27 +915,154 @@ resource "aws_cloudfront_distribution" "api" {{
             "https://${aws_cloudfront_distribution.api.domain_name}")
 
 
+def _ecs_scaling_block(prefix: str, components: list[str], database: bool) -> tuple[str, list]:
+    """Target-tracking autoscaling for the ECS service plus CloudWatch alarms."""
+    hcl = f'''
+resource "aws_appautoscaling_target" "app" {{
+  service_namespace  = "ecs"
+  resource_id        = "service/${{aws_ecs_cluster.app.name}}/${{aws_ecs_service.app.name}}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  min_capacity       = {SCALABLE_MIN_TASKS}
+  max_capacity       = {SCALABLE_MAX_TASKS}
+}}
+
+resource "aws_appautoscaling_policy" "cpu" {{
+  name               = "{prefix}-cpu"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.app.service_namespace
+  resource_id        = aws_appautoscaling_target.app.resource_id
+  scalable_dimension = aws_appautoscaling_target.app.scalable_dimension
+
+  target_tracking_scaling_policy_configuration {{
+    target_value       = 60
+    scale_in_cooldown  = 120
+    scale_out_cooldown = 60
+    predefined_metric_specification {{
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }}
+  }}
+}}
+
+resource "aws_appautoscaling_policy" "memory" {{
+  name               = "{prefix}-memory"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.app.service_namespace
+  resource_id        = aws_appautoscaling_target.app.resource_id
+  scalable_dimension = aws_appautoscaling_target.app.scalable_dimension
+
+  target_tracking_scaling_policy_configuration {{
+    target_value       = 75
+    scale_in_cooldown  = 120
+    scale_out_cooldown = 60
+    predefined_metric_specification {{
+      predefined_metric_type = "ECSServiceAverageMemoryUtilization"
+    }}
+  }}
+}}
+
+resource "aws_cloudwatch_metric_alarm" "alb_5xx" {{
+  alarm_name          = "{prefix}-alb-5xx"
+  alarm_description   = "Application returned more than 10 5xx responses in 5 minutes"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "HTTPCode_Target_5XX_Count"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 10
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {{
+    LoadBalancer = aws_lb.app.arn_suffix
+  }}
+}}
+
+resource "aws_cloudwatch_metric_alarm" "unhealthy_targets" {{
+  alarm_name          = "{prefix}-unhealthy-targets"
+  alarm_description   = "At least one application task failed its health check for 3 minutes"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "UnHealthyHostCount"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 3
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {{
+    LoadBalancer = aws_lb.app.arn_suffix
+    TargetGroup  = aws_lb_target_group.app.arn_suffix
+  }}
+}}
+
+resource "aws_cloudwatch_metric_alarm" "ecs_cpu" {{
+  alarm_name          = "{prefix}-ecs-cpu-high"
+  alarm_description   = "Service CPU above 85% for 10 minutes even with autoscaling"
+  namespace           = "AWS/ECS"
+  metric_name         = "CPUUtilization"
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = 85
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {{
+    ClusterName = aws_ecs_cluster.app.name
+    ServiceName = aws_ecs_service.app.name
+  }}
+}}
+'''
+    specs = [
+        _spec("aws_appautoscaling_target", "app", components,
+              f"Autoscale the service between {SCALABLE_MIN_TASKS} and {SCALABLE_MAX_TASKS} tasks"),
+        _spec("aws_appautoscaling_policy", "cpu", components, "Scale on CPU (target 60%)"),
+        _spec("aws_appautoscaling_policy", "memory", components, "Scale on memory (target 75%)"),
+        _spec("aws_cloudwatch_metric_alarm", "alb_5xx", components, "Alarm on server errors"),
+        _spec("aws_cloudwatch_metric_alarm", "unhealthy_targets", components, "Alarm on failing tasks"),
+        _spec("aws_cloudwatch_metric_alarm", "ecs_cpu", components, "Alarm on sustained high CPU"),
+    ]
+    if database:
+        hcl += f'''
+resource "aws_cloudwatch_metric_alarm" "db_cpu" {{
+  alarm_name          = "{prefix}-db-cpu-high"
+  alarm_description   = "Database CPU above 80% for 15 minutes"
+  namespace           = "AWS/RDS"
+  metric_name         = "CPUUtilization"
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = 80
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  dimensions = {{
+    DBInstanceIdentifier = aws_db_instance.db.identifier
+  }}
+}}
+'''
+        specs.append(_spec("aws_cloudwatch_metric_alarm", "db_cpu", ["database"], "Alarm on database CPU"))
+    return hcl, specs
+
+
 def render_ecs_fargate(context: dict[str, Any]) -> Optional[dict[str, Any]]:
     if not template_applies(context):
         return None
     prefix = context["resource_name_prefix"]
-    region = (context.get("deployment") or {}).get("region")
     port = int(context.get("container_port") or 8000)
     health_path = str(context.get("health_check_path") or "/")
     services = set(context.get("required_data_services") or [])
     database = next((_RDS_ENGINES[s] for s in ("postgres", "mysql") if s in services), None)
     redis = "redis" in services
-    production = str((context.get("deployment") or {}).get("environment") or "") == "production"
+    production = _production(context)
+    scalable = is_scalable(context)
     components = _components(context, "app")
     with_frontend = "s3_cloudfront" in _targets(context)
     hosting = context.get("static_hosting") or STATIC_HOSTING_CLOUDFRONT
+    net_hcl, net_specs, net = _network(context)
 
     site_hcl, site_specs, site_outputs, site_url = ("", [], {}, "")
     api_hcl, api_specs, api_url = "", [], "http://${aws_lb.app.dns_name}"
     if with_frontend:
-        site_hcl, site_specs, site_outputs, site_url = _site_block(prefix, hosting, components)
-        if hosting == STATIC_HOSTING_CLOUDFRONT:
-            api_hcl, api_specs, api_url = _api_front(prefix, components)
+        site_hcl, site_specs, site_outputs, site_url = _site_block(prefix, hosting, components, scalable)
+    if scalable or (with_frontend and hosting == STATIC_HOSTING_CLOUDFRONT):
+        api_hcl, api_specs, api_url = _api_front(prefix, components)
 
     env_vars = [f'{{ name = "PORT", value = "{port}" }}']
     if with_frontend:
@@ -654,40 +1076,50 @@ def render_ecs_fargate(context: dict[str, Any]) -> Optional[dict[str, Any]]:
             '{ name = "DATABASE_URL", value = "' + database["scheme"]
             + '://${var.db_username}:${var.db_password}@${aws_db_instance.db.endpoint}/${var.db_name}" }'
         )
+    redis_hcl, redis_specs, redis_outputs = "", [], {}
     if redis:
-        env_vars.append(
-            '{ name = "REDIS_URL", value = "redis://${aws_elasticache_cluster.cache.cache_nodes[0].address}:6379/0" }'
-        )
+        redis_hcl, redis_specs, redis_outputs, redis_url = _redis_block(prefix, "app", net, scalable)
+        env_vars.append(f'{{ name = "REDIS_URL", value = "{redis_url}" }}')
     mongo = "mongodb" in services
     if mongo:
-        mongo_hcl, mongo_specs, mongo_outputs, mongo_uri = _documentdb_block(prefix, production, "app")
+        mongo_hcl, mongo_specs, mongo_outputs, mongo_uri = _documentdb_block(prefix, production, "app", net, scalable)
         env_vars += [f'{{ name = "{name}", value = "{mongo_uri}" }}' for name in MONGO_ENV_NAMES]
     env_block = ",\n        ".join(env_vars)
 
-    main_tf = f'''data "aws_vpc" "default" {{
-  default = true
-}}
+    ecr_extra = ""
+    cluster_extra = ""
+    service_extra = ""
+    alb_extra = ""
+    if scalable:
+        ecr_extra = '''
 
-data "aws_subnets" "default" {{
-  filter {{
-    name   = "vpc-id"
-    values = [data.aws_vpc.default.id]
-  }}
-  filter {{
-    name   = "default-for-az"
-    values = ["true"]
-  }}
-}}
+  image_scanning_configuration {
+    scan_on_push = true
+  }'''
+        cluster_extra = '''
 
+  setting {
+    name  = "containerInsights"
+    value = "enabled"
+  }'''
+        service_extra = '''
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = false
+  }'''
+        alb_extra = "\n  drop_invalid_header_fields = true"
+
+    main_tf = net_hcl + f'''
 resource "aws_ecr_repository" "app" {{
   name                 = "{prefix}-app"
   image_tag_mutability = "MUTABLE"
-  force_delete         = true
+  force_delete         = true{ecr_extra}
 }}
 
 resource "aws_cloudwatch_log_group" "app" {{
   name              = "/ecs/{prefix}"
-  retention_in_days = 7
+  retention_in_days = {30 if scalable else 7}
 }}
 
 resource "aws_iam_role" "execution" {{
@@ -710,7 +1142,7 @@ resource "aws_iam_role_policy_attachment" "execution" {{
 resource "aws_security_group" "alb" {{
   name        = "{prefix}-alb"
   description = "Public HTTP to the load balancer"
-  vpc_id      = data.aws_vpc.default.id
+  vpc_id      = {net["vpc"]}
 
   ingress {{
     from_port   = 80
@@ -730,7 +1162,7 @@ resource "aws_security_group" "alb" {{
 resource "aws_security_group" "app" {{
   name        = "{prefix}-app"
   description = "Application tasks, reachable only from the load balancer"
-  vpc_id      = data.aws_vpc.default.id
+  vpc_id      = {net["vpc"]}
 
   ingress {{
     from_port       = {port}
@@ -751,7 +1183,7 @@ resource "aws_lb" "app" {{
   name               = "{prefix}-alb"
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
-  subnets            = data.aws_subnets.default.ids
+  subnets            = {net["public_subnets"]}{alb_extra}
 }}
 
 resource "aws_lb_target_group" "app" {{
@@ -759,8 +1191,8 @@ resource "aws_lb_target_group" "app" {{
   port                 = {port}
   protocol             = "HTTP"
   target_type          = "ip"
-  vpc_id               = data.aws_vpc.default.id
-  deregistration_delay = 10
+  vpc_id               = {net["vpc"]}
+  deregistration_delay = {30 if scalable else 10}
 
   health_check {{
     path                = "{health_path}"
@@ -784,7 +1216,7 @@ resource "aws_lb_listener" "http" {{
 }}
 
 resource "aws_ecs_cluster" "app" {{
-  name = "{prefix}-cluster"
+  name = "{prefix}-cluster"{cluster_extra}
 }}
 
 resource "aws_ecs_task_definition" "app" {{
@@ -807,7 +1239,7 @@ resource "aws_ecs_task_definition" "app" {{
       logDriver = "awslogs"
       options = {{
         awslogs-group         = aws_cloudwatch_log_group.app.name
-        awslogs-region        = "{region}"
+        awslogs-region        = data.aws_region.current.name
         awslogs-stream-prefix = "app"
       }}
     }}
@@ -821,20 +1253,20 @@ resource "aws_ecs_service" "app" {{
   launch_type                        = "FARGATE"
   desired_count                      = 0
   health_check_grace_period_seconds  = 60
-  deployment_minimum_healthy_percent = 0
+  deployment_minimum_healthy_percent = {100 if scalable else 0}
   deployment_maximum_percent         = 200
 
   network_configuration {{
-    subnets          = data.aws_subnets.default.ids
+    subnets          = {net["private_subnets"]}
     security_groups  = [aws_security_group.app.id]
-    assign_public_ip = true
+    assign_public_ip = {net["public_ip"]}
   }}
 
   load_balancer {{
     target_group_arn = aws_lb_target_group.app.arn
     container_name   = "app"
     container_port   = {port}
-  }}
+  }}{service_extra}
 
   lifecycle {{
     ignore_changes = [desired_count]
@@ -843,7 +1275,7 @@ resource "aws_ecs_service" "app" {{
   depends_on = [aws_lb_listener.http]
 }}
 '''
-    specs: list[dict[str, Any]] = [
+    specs: list[dict[str, Any]] = net_specs + [
         _spec("aws_ecr_repository", "app", ["registry"], "Container image registry"),
         _spec("aws_cloudwatch_log_group", "app", components, "Container logs"),
         _spec("aws_iam_role", "execution", components, "ECS task execution role"),
@@ -859,67 +1291,60 @@ resource "aws_ecs_service" "app" {{
     outputs = {
         "ecs_cluster_name": "aws_ecs_cluster.app.name",
         "ecs_service_name": "aws_ecs_service.app.name",
+        "ecs_min_tasks": str(SCALABLE_MIN_TASKS if scalable else 1),
         "alb_dns_name": "aws_lb.app.dns_name",
         "ecr_repository_url": "aws_ecr_repository.app.repository_url",
         "api_url": f'"{api_url}"',
     }
 
+    if scalable:
+        main_tf += '''
+resource "aws_ecr_lifecycle_policy" "app" {
+  repository = aws_ecr_repository.app.name
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Keep the 20 most recent images"
+      selection = {
+        tagStatus   = "any"
+        countType   = "imageCountMoreThan"
+        countNumber = 20
+      }
+      action = { type = "expire" }
+    }]
+  })
+}
+'''
+        specs.append(_spec("aws_ecr_lifecycle_policy", "app", ["registry"], "Expire old images"))
+        scaling_hcl, scaling_specs = _ecs_scaling_block(prefix, components, bool(database))
+        main_tf += scaling_hcl
+        specs += scaling_specs
+
     if database:
-        db_hcl, db_specs, db_outputs = _database_block(prefix, database, production, "app")
+        db_hcl, db_specs, db_outputs = _database_block(prefix, database, production, "app", net, scalable)
         main_tf += db_hcl
         specs += db_specs
         outputs.update(db_outputs)
 
     if redis:
-        main_tf += f'''
-resource "aws_elasticache_subnet_group" "cache" {{
-  name       = "{prefix}-cache"
-  subnet_ids = data.aws_subnets.default.ids
-}}
-
-resource "aws_security_group" "cache" {{
-  name        = "{prefix}-cache"
-  description = "Redis, reachable only from the application"
-  vpc_id      = data.aws_vpc.default.id
-
-  ingress {{
-    from_port       = 6379
-    to_port         = 6379
-    protocol        = "tcp"
-    security_groups = [aws_security_group.app.id]
-  }}
-}}
-
-resource "aws_elasticache_cluster" "cache" {{
-  cluster_id         = "{prefix}-cache"
-  engine             = "redis"
-  node_type          = "cache.t4g.micro"
-  num_cache_nodes    = 1
-  port               = 6379
-  subnet_group_name  = aws_elasticache_subnet_group.cache.name
-  security_group_ids = [aws_security_group.cache.id]
-  apply_immediately  = true
-}}
-'''
-        specs += [
-            _spec("aws_elasticache_subnet_group", "cache", ["cache"], "Cache subnets"),
-            _spec("aws_security_group", "cache", ["cache"], "Cache ingress from app"),
-            _spec("aws_elasticache_cluster", "cache", ["cache"], "Managed Redis"),
-        ]
-        outputs["redis_endpoint"] = "aws_elasticache_cluster.cache.cache_nodes[0].address"
+        main_tf += redis_hcl
+        specs += redis_specs
+        outputs.update(redis_outputs)
 
     if mongo:
         main_tf += mongo_hcl
         specs += mongo_specs
         outputs.update(mongo_outputs)
 
+    main_tf += api_hcl
+    specs += api_specs
     if with_frontend:
-        main_tf += "\n" + site_hcl + api_hcl
-        specs += site_specs + api_specs
+        main_tf += "\n" + site_hcl
+        specs += site_specs
         outputs.update(site_outputs)
         outputs["frontend_url"] = f'"{site_url}"'
 
     return {
-        "files": {"main.tf": main_tf + _outputs(outputs), "providers.tf": _providers(region)},
+        "files": {"main.tf": main_tf + _outputs(outputs), "providers.tf": _providers(context)},
         "resource_specifications": specs,
     }

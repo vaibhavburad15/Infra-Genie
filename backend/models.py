@@ -12,7 +12,7 @@ Tables (some added in v3 for the SaaS structure):
 """
 import uuid
 from datetime import datetime, timezone
-from typing import Any, AsyncGenerator, List, Optional
+from typing import Any, AsyncGenerator, List, Literal, Optional
 
 from sqlalchemy import (
     String, Text, DateTime, Boolean, ForeignKey, Integer,
@@ -71,6 +71,8 @@ async def init_db():
             "ALTER TABLE projects ADD COLUMN IF NOT EXISTS org_id UUID"))
         await conn.execute(text(
             "ALTER TABLE projects ADD COLUMN IF NOT EXISTS detailed_analysis JSON"))
+        await conn.execute(text(
+            "ALTER TABLE projects ADD COLUMN IF NOT EXISTS infra_profile VARCHAR(20) NOT NULL DEFAULT 'basic'"))
         await conn.execute(text(
             "ALTER TABLE deployments ADD COLUMN IF NOT EXISTS org_id UUID"))
         await conn.execute(text(
@@ -255,6 +257,10 @@ class Project(Base):
     github_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     file_path: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     status: Mapped[Optional[ProjectStatus]] = mapped_column(SAEnum(ProjectStatus), default=ProjectStatus.pending)
+
+    # "basic" (fewest AWS services) or "scalable" (HA + autoscaling); chosen
+    # by the user before analysis and passed to every agent. See infra_profiles.
+    infra_profile: Mapped[str] = mapped_column(String(20), nullable=False, default="basic")
 
     # AI-generated analysis (subjective, augmented by LLM)
     analysis_result: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
@@ -502,6 +508,12 @@ class ProjectCreate(BaseModel):
     description: Optional[str] = ""
     source_type: str = "upload"
     github_url: Optional[str] = None
+    infra_profile: Literal["basic", "scalable"] = "basic"
+
+
+class ProjectAnalyzeRequest(BaseModel):
+    # Omit to keep the project's current profile.
+    infra_profile: Optional[Literal["basic", "scalable"]] = None
 
 
 class ProjectOut(BaseModel):
@@ -511,6 +523,7 @@ class ProjectOut(BaseModel):
     source_type: str
     github_url: Optional[str]
     status: ProjectStatus
+    infra_profile: str = "basic"
     analysis_result: Optional[dict]
     detailed_analysis: Optional[dict]
     deployment_plan: Optional[dict]

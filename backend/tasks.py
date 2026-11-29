@@ -400,6 +400,10 @@ def task_analyze_project(project_id: str) -> None:
         # ── 4. Specialist agents (with live LLM token streaming) ─────────────
         from agents import run_orchestrator_with_progress
 
+        from infra_profiles import LABELS as PROFILE_LABELS, normalize as normalize_profile
+        log(LOG_KIND_INFO, "InfraGenie",
+            "Infrastructure profile: " +
+            PROFILE_LABELS[normalize_profile(project.infra_profile)])
         log(LOG_KIND_INFO, "InfraGenie",
             "Launching 8 specialist agents in parallel (concurrency cap = " +
             str(settings.llm_max_concurrency) + ")...")
@@ -432,6 +436,7 @@ def task_analyze_project(project_id: str) -> None:
                 source_summary=project.detailed_analysis or {},
                 on_log=on_agent_event,
                 on_llm_token=on_llm_token,
+                infra_profile=project.infra_profile,
             ))
         except LLMUnavailableError as e:
             log(LOG_KIND_ERROR, "InfraGenie", "Agent pipeline failed: " + str(e))
@@ -954,7 +959,8 @@ def task_plan_deployment(deployment_id: str) -> None:
     )
     from deployment_planner import (
         TerraformError, assume_role_environment, build_terraform_generation_context,
-        generate_terraform_artifacts, generate_workspace, run_terraform_plan,
+        generate_terraform_artifacts, generate_workspace, reusable_terraform,
+        run_terraform_plan,
     )
 
     _log = _logging.getLogger(__name__)
@@ -1009,6 +1015,7 @@ def task_plan_deployment(deployment_id: str) -> None:
             static_analysis=static_analysis,
             analysis_result=project.analysis_result,
             deployment_plan=artifacts,
+            infra_profile=project.infra_profile,
         )
         deployment.strategy_json = strategy.to_db_json()
         deployment.strategy_digest = strategy.strategy_digest
@@ -1042,11 +1049,23 @@ def task_plan_deployment(deployment_id: str) -> None:
             account=account,
             artifacts=artifacts,
         )
-        # Terraform is regenerated with the selected region and current AWS
-        # discovery snapshot. Project analysis and architecture are reused.
-        generated_terraform = asyncio.run(
-            generate_terraform_artifacts(generation_context)
+        # Reuse the Terraform generated during project analysis when it was
+        # built for the same profile and requirements (it only needs this
+        # deployment's name prefix and region, supplied in terraform.tfvars).
+        # Otherwise generate it for this region and discovery snapshot.
+        generated_terraform, reuse_reason = reusable_terraform(
+            artifacts.get("terraform"), generation_context
         )
+        if generated_terraform is not None:
+            _log.info("[DEPLOYMENT] terraform_reused_from_analysis | deployment_id=%s", deployment_id)
+        else:
+            _log.info(
+                "[DEPLOYMENT] terraform_regenerating | deployment_id=%s | reason=%s",
+                deployment_id, reuse_reason,
+            )
+            generated_terraform = asyncio.run(
+                generate_terraform_artifacts(generation_context)
+            )
         artifacts = {**artifacts, "terraform": generated_terraform}
         deployment.artifacts = artifacts
         db.commit()
@@ -1060,6 +1079,7 @@ def task_plan_deployment(deployment_id: str) -> None:
             discovery_ran_at=(account.discovery_ran_at.isoformat() + "Z"),
             discovery_result=account.discovery_result or {},
             required_components=generation_context.get("required_application_components") or [],
+            name_prefix=generation_context["resource_name_prefix"],
         )
         deployment.terraform_workspace = str(workspace)
         deployment.artifact_dir = str(workspace)
@@ -1153,6 +1173,15 @@ def task_plan_deployment(deployment_id: str) -> None:
                 # For invalid_artifact, fmt_failed, and terraform_artifact_missing_resources
                 # the TerraformError carries specific diagnostics — surface them directly.
                 kind = getattr(exc, "error_kind", "unknown")
+                # A retry must not reuse analysis-time Terraform that just
+                # failed: the next plan regenerates it for this deployment.
+                reused = (deployment.artifacts or {}).get("terraform") or {}
+                if (isinstance(reused, dict) and reused.get("reused_from_analysis")
+                        and kind in {"fmt_failed", "init_failed", "validate_failed", "plan_failed"}):
+                    deployment.artifacts = {
+                        **(deployment.artifacts or {}),
+                        "terraform": {**reused, "reuse_failed": True},
+                    }
                 _kind_messages = {
                     "missing_binary": (
                         "Terraform CLI is not installed on the worker. "

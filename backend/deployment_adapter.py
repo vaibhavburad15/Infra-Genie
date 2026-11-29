@@ -342,7 +342,11 @@ def _deploy_ecs_fargate(
         region=region,
         env=env,
     )
-    _roll_ecs_service(cluster, service, region, env)
+    try:
+        min_tasks = max(int(outputs.get("ecs_min_tasks") or 1), 1)
+    except (TypeError, ValueError):
+        min_tasks = 1
+    _roll_ecs_service(cluster, service, region, env, min_tasks=min_tasks)
 
     return {
         "outputs": {
@@ -918,7 +922,8 @@ def _push_image(
         subprocess.run(["docker", "logout", registry], capture_output=True, check=False)
 
 
-def _roll_ecs_service(cluster: str, service: str, region: str, env: Dict[str, str]) -> None:
+def _roll_ecs_service(cluster: str, service: str, region: str, env: Dict[str, str],
+                      min_tasks: int = 1) -> None:
     """Start a new deployment of the pushed image and wait for stability.
 
     On failure, raise with the service events and stopped-task reasons so the
@@ -931,7 +936,7 @@ def _roll_ecs_service(cluster: str, service: str, region: str, env: Dict[str, st
     # Services are created with desired_count = 0 until an image exists.
     ecs.update_service(
         cluster=cluster, service=service, forceNewDeployment=True,
-        desiredCount=max(int(current.get("desiredCount") or 0), 1),
+        desiredCount=max(int(current.get("desiredCount") or 0), min_tasks),
     )
     logger.info("[ADAPTER] ecs_rollout_started | cluster=%s | service=%s", cluster, service)
     try:

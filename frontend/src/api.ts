@@ -224,6 +224,8 @@ export interface TerraformArtifact {
 /** @deprecated Use `deployment_plan.analysis.static` (StaticAnalysisData) instead. */
 export type DetailedAnalysis = StaticAnalysisData;
 
+export type InfraProfile = 'basic' | 'scalable';
+
 export interface Project {
   id: string;
   name: string;
@@ -231,6 +233,7 @@ export interface Project {
   source_type: string;
   github_url?: string;
   status: string;
+  infra_profile?: InfraProfile;
   analysis_result?: ProjectAnalysis;
   deployment_plan?: DeploymentPlan;
   detailed_analysis?: DetailedAnalysis;
@@ -306,6 +309,7 @@ export async function createProject(payload: {
   description?: string;
   source_type: string;
   github_url?: string;
+  infra_profile?: InfraProfile;
 }): Promise<Project> {
   return request<Project>('/projects', {
     method: 'POST',
@@ -331,8 +335,13 @@ export async function uploadProjectFile(projectId: string, file: File) {
   });
 }
 
-export async function analyzeProject(projectId: string) {
-  return request<Project>(`/projects/${projectId}/analyze`, { method: 'POST' });
+/** Re-run analysis. Pass `infraProfile` to switch profiles; omit to keep the current one. */
+export async function analyzeProject(projectId: string, infraProfile?: InfraProfile) {
+  return request<Project>(`/projects/${projectId}/analyze`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(infraProfile ? { infra_profile: infraProfile } : {}),
+  });
 }
 
 export interface LogEntry {

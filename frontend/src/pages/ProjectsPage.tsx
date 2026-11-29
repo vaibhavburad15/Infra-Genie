@@ -11,11 +11,65 @@ import {
   listProjects, createProject, deleteProject, analyzeProject, getProject,
   streamProjectLogs, getProjectLogs,
   uploadProjectFile, timeAgo, parseDate, ForbiddenError,
-  type Project, type DeploymentPlan, type LogEntry, type ArchitectureGraph,
+  type Project, type DeploymentPlan, type LogEntry, type ArchitectureGraph, type InfraProfile,
 } from '@/api';
 import { PageHeader, EmptyState, LoadingState, ErrorBanner } from '@/components/ui';
 import ArchitectureDiagram from '@/components/ArchitectureDiagram';
 import { validateZipContents } from '@/zipValidation';
+
+// ── Infrastructure profile ──────────────────────────────────────────────────
+// Chosen before artifact generation; every AI agent and the Terraform it
+// produces follow it.
+const INFRA_PROFILES: { value: InfraProfile; title: string; icon: LucideIcon; blurb: string; detail: string }[] = [
+  {
+    value: 'basic',
+    title: 'Basic deployment',
+    icon: Box,
+    blurb: 'Fewest AWS services, lowest cost',
+    detail: 'Default VPC, one container or server, single-AZ database only if needed.',
+  },
+  {
+    value: 'scalable',
+    title: 'Scalable infrastructure',
+    icon: Layers,
+    blurb: 'Production-grade, highly available',
+    detail: 'Private VPC across 2 AZs, NAT, autoscaling (2–10 tasks), Multi-AZ data, backups, alarms, CloudFront.',
+  },
+];
+
+function InfraProfilePicker({ value, onChange }: { value: InfraProfile; onChange: (v: InfraProfile) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Infrastructure profile" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      {INFRA_PROFILES.map((p) => {
+        const selected = value === p.value;
+        const Icon = p.icon;
+        return (
+          <button
+            key={p.value}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            onClick={() => onChange(p.value)}
+            className={`text-left rounded-lg border px-3 py-2.5 transition-colors cursor-pointer ${
+              selected ? 'border-primary bg-primary-50 ring-1 ring-primary' : 'border-gray-200 bg-gray-50 hover:border-gray-300'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 text-sm font-medium text-gray-800">
+              <Icon size={14} className={selected ? 'text-primary' : 'text-gray-500'} />
+              {p.title}
+            </span>
+            <span className="block text-[11px] font-medium text-gray-600 mt-0.5">{p.blurb}</span>
+            <span className="block text-[11px] text-gray-500 mt-1 leading-snug">{p.detail}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function infraProfileLabel(profile?: string) {
+  return profile === 'scalable' ? 'Scalable infra' : 'Basic deployment';
+}
 
 // ── Upload constraints ──────────────────────────────────────────────────────
 const MAX_UPLOAD_MB = 150;
@@ -242,6 +296,8 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
   onRefresh: (p: Project) => void;
 }) {
   const [activeTab, setActiveTab] = useState<keyof DeploymentPlan>('analysis');
+  // Profile used for the next analysis run (defaults to the project's).
+  const [nextProfile, setNextProfile] = useState<InfraProfile>(project.infra_profile || 'basic');
   const pollingRef = useRef(false);
   const plan = project.deployment_plan;
   const analysis = plan?.analysis || project.analysis_result;
@@ -293,9 +349,12 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
             <Code size={24} className="text-primary" />
           </div>
           <p className="text-gray-800 text-sm font-semibold">Not analyzed yet</p>
-          <p className="text-gray-500 text-xs mt-1 mb-4">Click Analyze to run the AI agent pipeline.</p>
+          <p className="text-gray-500 text-xs mt-1 mb-4">Choose the infrastructure you want, then run the AI agent pipeline.</p>
+          <div className="w-full max-w-md mb-4">
+            <InfraProfilePicker value={nextProfile} onChange={setNextProfile} />
+          </div>
           <button
-            onClick={async () => { const u = await analyzeProject(project.id); onRefresh(u); }}
+            onClick={async () => { const u = await analyzeProject(project.id, nextProfile); onRefresh(u); }}
             className="btn btn-primary btn-sm"
           >
             <CheckCircle2 size={13} /> Run Analysis
@@ -576,6 +635,12 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
                   );
                 })()}
                 <span className="text-gray-500 text-xs">{sourceTypeLabels[project.source_type] || project.source_type}</span>
+                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${
+                  project.infra_profile === 'scalable' ? 'bg-primary-50 text-primary' : 'bg-gray-100 text-gray-600'
+                }`}>
+                  {project.infra_profile === 'scalable' ? <Layers size={10} /> : <Box size={10} />}
+                  {infraProfileLabel(project.infra_profile)}
+                </span>
                 <span className="text-gray-500 text-xs flex items-center gap-1"><Clock size={10} />{timeAgo(project.created_at)}</span>
               </div>
             </div>
@@ -663,7 +728,12 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
 
 interface NewProjectForm {
   name: string; description: string; source_type: string; github_url: string;
+  infra_profile: InfraProfile;
 }
+
+const EMPTY_PROJECT_FORM: NewProjectForm = {
+  name: '', description: '', source_type: 'upload', github_url: '', infra_profile: 'basic',
+};
 
 export default function ProjectsPage() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -677,9 +747,7 @@ export default function ProjectsPage() {
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState('');
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
-  const [form, setForm] = useState<NewProjectForm>({
-    name: '', description: '', source_type: 'upload', github_url: '',
-  });
+  const [form, setForm] = useState<NewProjectForm>(EMPTY_PROJECT_FORM);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadCheckStatus, setUploadCheckStatus] = useState<'idle' | 'checking' | 'valid'>('idle');
   const [uploadDragActive, setUploadDragActive] = useState(false);
@@ -763,6 +831,7 @@ export default function ProjectsPage() {
         description: form.description.trim() || undefined,
         source_type: form.source_type,
         github_url: form.github_url.trim() || undefined,
+        infra_profile: form.infra_profile,
       });
       let finalProject = created;
       if (form.source_type === 'upload' && uploadFile) {
@@ -779,7 +848,7 @@ export default function ProjectsPage() {
       }
       setProjects((prev) => [finalProject, ...prev]);
       setShowModal(false);
-      setForm({ name: '', description: '', source_type: 'upload', github_url: '' });
+      setForm(EMPTY_PROJECT_FORM);
       clearUploadSelection();
     } catch (e: any) {
       setFormError(e.message || 'Failed to create project');
@@ -1019,7 +1088,7 @@ export default function ProjectsPage() {
       {/* New Project Modal */}
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md mx-4 p-6">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg mx-4 p-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-5">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-primary-50 flex items-center justify-center">
@@ -1121,6 +1190,14 @@ export default function ProjectsPage() {
                   </p>
                 </div>
               )}
+              <div>
+                <label className="text-gray-500 text-xs font-medium block mb-1.5">Infrastructure</label>
+                <InfraProfilePicker value={form.infra_profile}
+                  onChange={(infra_profile) => setForm({ ...form, infra_profile })} />
+                <p className="text-gray-500 text-[11px] mt-1.5 leading-relaxed">
+                  All generated artifacts (architecture, Terraform, CI/CD, cost) follow this choice.
+                </p>
+              </div>
               {formError && <p className="text-red-500 text-xs">{formError}</p>}
             </div>
             <div className="flex items-center justify-end gap-3 mt-6 pt-4 border-t border-gray-100">

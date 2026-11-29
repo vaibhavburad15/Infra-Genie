@@ -9,6 +9,7 @@ from langgraph.graph import StateGraph, END
 from langgraph.graph.graph import CompiledGraph
 
 from llm import chat_stream, LLMUnavailableError
+from infra_profiles import LABELS as PROFILE_LABELS, llm_guidance, normalize as normalize_profile
 
 
 # ── Agent State ───────────────────────────────────────────────────────────────
@@ -16,6 +17,8 @@ from llm import chat_stream, LLMUnavailableError
 class AgentState(TypedDict):
     project_id: str
     project_name: str
+    # "basic" | "scalable" — chosen by the user before analysis (infra_profiles)
+    infra_profile: str
     # A deterministic dict from static_analysis.analyze_repo_static()
     source_code_summary: dict
     analysis: dict
@@ -144,6 +147,9 @@ def _summary_block(state: AgentState) -> str:
             lines.append(f"  - {ep}")
     if s.get("environment_variables_hint"):
         lines += ["", "ENV HINTS: " + ", ".join(s["environment_variables_hint"][:8])]
+    profile = normalize_profile(state.get("infra_profile"))
+    lines += ["", f"INFRASTRUCTURE PROFILE: {profile} - {PROFILE_LABELS[profile]}",
+              llm_guidance(profile)]
     return "\n".join(lines)
 
 
@@ -301,8 +307,36 @@ async def terraform_agent(state: Mapping[str, Any]) -> dict:
         "required_data_services": state.get("required_data_services") or [],
         "required_outputs": state.get("required_outputs") or [],
         "container_port": state.get("container_port"),
+        "infra_profile": normalize_profile(state.get("infra_profile")),
         "previous_validation_errors": state.get("terraform_generation_errors") or [],
     }
+    portable = bool(state.get("portable"))
+    scalable = context["infra_profile"] == "scalable"
+    region_rule = (
+        "- This Terraform is reused for any deployment: declare variable \"aws_region\" and "
+        "variable \"name_prefix\" (type = string, no default), set the provider region = "
+        "var.aws_region, never write a literal region anywhere (use "
+        "data.aws_region.current.name where a region string is needed), and start every "
+        "resource name with \"${var.name_prefix}\" (resource_name_prefix is that literal).\n"
+        if portable else
+        "- Set the AWS provider region to the supplied deployment region. Do not hardcode a different region.\n"
+    )
+    network_rule = (
+        "- SCALABLE profile: create a dedicated aws_vpc with 2 public and 2 private aws_subnet "
+        "(count = 2, different availability zones), an internet gateway, one NAT gateway and "
+        "route tables. The load balancer uses the public subnets; ECS tasks run in the private "
+        "subnets with assign_public_ip = false; databases and caches use the private subnets. "
+        "Add aws_appautoscaling_target (min 2, max 10) with CPU and memory target-tracking "
+        "aws_appautoscaling_policy for the ECS service, Multi-AZ RDS (db.t4g.small, "
+        "backup_retention_period = 7, storage_encrypted = true), a 2-node "
+        "aws_elasticache_replication_group with automatic failover for Redis, 2 DocumentDB "
+        "instances, ECR scan_on_push, Container Insights, and CloudWatch alarms for ALB 5xx "
+        "and unhealthy targets.\n"
+        if scalable else
+        "- BASIC profile: use the fewest services that run the app. Use the default VPC via "
+        "data sources, a single task / instance, single-AZ data services, no NAT gateway and "
+        "no autoscaling.\n"
+    )
     sys_prompt = (
         "You are the Terraform artifact generation agent for an AWS deployment. "
         "Use only the supplied project analysis, proposed architecture, deployment "
@@ -321,7 +355,7 @@ async def terraform_agent(state: Mapping[str, Any]) -> dict:
         "- Each required_application_component must be covered in a resource specification's components list. "
         "A single resource may cover multiple components when the architecture does so.\n"
         "- The resource count must follow the proposed architecture; one resource is valid when sufficient.\n"
-        "- Set the AWS provider region to the supplied deployment region. Do not hardcode a different region.\n"
+        + region_rule + network_rule +
         "- Implement exactly the AWS targets in deployment_strategy (primary_target and each "
         "component's target, e.g. ecs_fargate -> ECS service on Fargate, ecr -> ECR repository, "
         "rds -> RDS instance). Do not substitute a different compute service.\n"
@@ -329,7 +363,7 @@ async def terraform_agent(state: Mapping[str, Any]) -> dict:
         "resource_name_prefix. ALB and target group names must be at most 32 characters.\n"
         "- Declare an output block for every name in required_outputs.\n"
         "- For each entry in required_data_services provision a managed service in the "
-        "discovered default VPC subnets: postgres/mysql -> aws_db_instance (smallest "
+        "profile's subnets (sizes below are for BASIC; SCALABLE follows its rule above): postgres/mysql -> aws_db_instance (smallest "
         "db.t3.micro or db.t4g.micro, 20 GB, engine_version as a major version only such as "
         "\"16\" (never a minor version like \"15.8\"), no parameter_group_name, "
         "skip_final_snapshot = true, publicly_accessible = false, "
@@ -354,7 +388,8 @@ async def terraform_agent(state: Mapping[str, Any]) -> dict:
         "execution_role_arn; an aws_cloudwatch_log_group used by the awslogs log driver; the "
         "container image is \"${aws_ecr_repository.X.repository_url}:latest\" with "
         "force_delete = true on the repository; aws_ecs_service uses cluster = (not "
-        "cluster_arn) and network_configuration with assign_public_ip = true in public subnets; "
+        "cluster_arn) and network_configuration with assign_public_ip = true in public subnets "
+        "(BASIC; SCALABLE uses the private subnets behind the NAT gateway); "
         "aws_lb_target_group uses target_type = \"ip\" and the container_port; the health check "
         "path is /health when the app exposes it.\n"
         "- Use separate security groups: the load balancer's admits the listener port (80) from "
@@ -556,7 +591,8 @@ async def aggregate_results(state: AgentState) -> dict:
 
 async def run_all_agents(state: AgentState) -> dict:
     _emit(state, "InfraGenie",
-          "Launching 7 specialist agents in parallel; Terraform follows the architecture result…")
+          f"Launching 7 specialist agents in parallel for the "
+          f"{normalize_profile(state.get('infra_profile'))} profile; Terraform follows the results…")
 
     agent_fns = [
         ("Docker Agent", "docker_artifacts", docker_agent),
@@ -598,30 +634,71 @@ async def run_all_agents(state: AgentState) -> dict:
             "LLM is not working - all 7 parallel specialist agents failed to get a response."
         )
 
-    # Terraform generation runs after Architecture so it can consume the
-    # proposed graph. Deployment planning regenerates it with the selected
-    # AWS region and discovery snapshot.
-    terraform_state = {**state, **merged}
-    try:
-        terraform_result = await terraform_agent(terraform_state)
-        logs.extend(terraform_result.pop("agent_logs", []))
-        merged.update(terraform_result)
-    except Exception as exc:
-        failures += 1
-        _emit(state, "Terraform Agent", "Failed: " + str(exc), "error")
-        merged["terraform_artifacts"] = {
-            "files": {},
-            "resource_specifications": None,
-            "generation_error": str(exc),
-        }
-        logs.append({"agent": "Terraform Agent", "result": "FAILED: " + str(exc)})
+    # Terraform is generated by generate_terraform after aggregation, once the
+    # merged analysis and the deterministic deployment strategy exist.
     if failures:
         _emit(state, "InfraGenie",
-              f"{failures}/8 agent(s) failed - continuing with partial results.",
+              f"{failures}/{len(agent_fns)} agent(s) failed - continuing with partial results.",
               "error")
 
     merged["agent_logs"] = logs
     return merged
+
+
+async def generate_terraform(state: AgentState) -> dict:
+    """Generate the project's reusable ("portable") Terraform.
+
+    Uses the same deterministic deployment strategy and requirements that
+    deployment planning derives, with var.name_prefix / var.aws_region in
+    place of deployment-specific values. Planning reuses these files when
+    nothing relevant changed, instead of generating Terraform again.
+    Vetted templates cover the standard shapes instantly; anything else goes
+    to the Terraform agent with validation feedback.
+    """
+    from deployment_planner import build_portable_terraform_context, generate_terraform_artifacts
+    from deployment_strategy import select_strategy as select_deployment_strategy
+
+    final = dict(state.get("final_artifacts") or {})
+    profile = normalize_profile(state.get("infra_profile"))
+    static = state.get("source_code_summary") or {}
+    _emit(state, "Terraform Agent", f"Generating reusable Terraform ({PROFILE_LABELS[profile]})…")
+
+    strategy = select_deployment_strategy(
+        deployment_id="analysis", project_id=str(state.get("project_id")),
+        static_analysis=static, analysis_result=final.get("analysis"),
+        deployment_plan=final, infra_profile=profile,
+    )
+    final["infra_profile"] = profile
+    final["deployment_strategy"] = strategy.to_db_json()
+    if not strategy.is_valid:
+        message = "; ".join(strategy.validation_errors)
+        _emit(state, "Terraform Agent", "Skipped: " + message, "error")
+        final["terraform"] = {"files": {}, "resource_specifications": None,
+                              "generation_error": message}
+        return {"final_artifacts": final}
+
+    context = build_portable_terraform_context(
+        project_name=state["project_name"], project_id=str(state.get("project_id")),
+        infra_profile=profile, analysis=final.get("analysis") or {},
+        source_summary=static, artifacts=final, strategy_json=strategy.to_db_json(),
+    )
+    try:
+        terraform = await generate_terraform_artifacts({
+            **context,
+            "on_log": state.get("on_log"),
+            "on_llm_token": state.get("on_llm_token"),
+        })
+        how = "vetted template" if terraform.get("source") == "template" else "LLM (validated)"
+        _emit(state, "Terraform Agent",
+              f"Terraform ready: {len(terraform.get('resource_specifications') or [])} resources "
+              f"via {how}; deployment planning will reuse it.", "success")
+    except Exception as exc:
+        _emit(state, "Terraform Agent",
+              "Failed: " + str(exc)[:500] + " (deployment planning will generate it instead)", "error")
+        terraform = {"files": {}, "resource_specifications": None, "generation_error": str(exc)}
+    final["terraform"] = terraform
+    return {"final_artifacts": final,
+            **_log(state, "Terraform Agent", json.dumps(terraform, default=str)[:400])}
 
 
 # ── Build LangGraph ───────────────────────────────────────────────────────────
@@ -633,12 +710,14 @@ def build_graph() -> CompiledGraph:
     g.add_node("select_strategy", select_strategy)
     g.add_node("run_all_agents", run_all_agents)
     g.add_node("aggregate_results", aggregate_results)
+    g.add_node("generate_terraform", generate_terraform)
     g.set_entry_point("analyze_project")
     g.add_edge("analyze_project", "discover_apps")
     g.add_edge("discover_apps", "select_strategy")
     g.add_edge("select_strategy", "run_all_agents")
     g.add_edge("run_all_agents", "aggregate_results")
-    g.add_edge("aggregate_results", END)
+    g.add_edge("aggregate_results", "generate_terraform")
+    g.add_edge("generate_terraform", END)
     return g.compile()
 
 
@@ -655,9 +734,11 @@ async def run_orchestrator_with_progress(
     source_summary: dict,
     on_log: Optional[Callable] = None,
     on_llm_token: Optional[Callable] = None,
+    infra_profile: str = "basic",
 ) -> dict:
     initial_state = AgentState(
         project_id=project_id, project_name=project_name,
+        infra_profile=normalize_profile(infra_profile),
         source_code_summary=source_summary, analysis={},
         discovered_apps=[], strategy="",
         docker_artifacts="", terraform_artifacts="",

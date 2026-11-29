@@ -629,14 +629,19 @@ def validate_terraform_artifact(
             "Terraform generation must declare the official hashicorp/aws provider source.",
             error_kind="invalid_artifact", stage="artifact_generation",
         )
-    all_source = _force_aws_region(all_source, region)
+    # An empty region means portable (analysis-time) Terraform: the provider
+    # reads var.aws_region and no literal region may appear anywhere.
+    if region:
+        all_source = _force_aws_region(all_source, region)
     other_regions = {
         value for value in re.findall(r'\bregion\s*=\s*"([^"]+)"', all_source)
         if value != region
     }
     if other_regions:
         raise TerraformError(
-            "Generated Terraform targets a region other than the deployment region.",
+            "Generated Terraform targets a region other than the deployment region."
+            if region else
+            "Reusable Terraform must not hardcode an AWS region; use var.aws_region.",
             error_kind="invalid_artifact", stage="artifact_generation",
         )
 
@@ -722,7 +727,8 @@ def validate_terraform_artifact(
         filename for filename, source in files.items()
         if re.search(r'\bprovider\s+"aws"\s*\{', source, re.IGNORECASE)
     )
-    files[provider_file] = _force_aws_region(files[provider_file], region)
+    if region:
+        files[provider_file] = _force_aws_region(files[provider_file], region)
     return {"files": files, "resource_specifications": specifications}
 
 
@@ -744,7 +750,14 @@ _PREFIXED_NAME_ATTRIBUTES = {
     "aws_elasticache_replication_group": "replication_group_id",
     "aws_elasticache_subnet_group": "name",
 }
-_AWS_NAME_LIMITS = {"aws_lb": 32, "aws_lb_target_group": 32, "aws_elasticache_cluster": 50}
+_AWS_NAME_LIMITS = {
+    "aws_lb": 32, "aws_lb_target_group": 32, "aws_elasticache_cluster": 50,
+    "aws_elasticache_replication_group": 40,
+}
+# Analysis-time ("portable") Terraform names resources with this variable;
+# planning supplies resource_name_prefix() as its value.
+PORTABLE_NAME_PREFIX = "${var.name_prefix}"
+MAX_NAME_PREFIX_LENGTH = 17  # len("<10-char slug>-<6 hex>")
 
 
 def _resources_by_type(source: str) -> dict[str, list[tuple[str, str]]]:
@@ -978,19 +991,24 @@ def check_terraform_semantics(files: dict[str, str], context: dict[str, Any]) ->
 
     # ── Unique names per deployment ───────────────────────────────────────────
     prefix = str(context.get("resource_name_prefix") or "")
+    portable = prefix == PORTABLE_NAME_PREFIX
     for kind, attribute in _PREFIXED_NAME_ATTRIBUTES.items():
         for name, body in resources.get(kind, []):
-            match = re.search(rf'^\s*{attribute}\s*=\s*"([^"$]*)"', body, re.MULTILINE)
+            match = re.search(rf'^\s*{attribute}\s*=\s*"([^"]*)"', body, re.MULTILINE)
             if not match:
                 continue
             value = match.group(1)
+            if "$" in value and not portable:
+                continue  # interpolated name: not checkable before plan
             if prefix and not value.startswith(prefix):
                 issues.append(
                     f'{kind}.{name} {attribute} "{value}" must start with "{prefix}" so it '
                     "does not collide with resources from other deployments."
                 )
+            # Portable names are measured with the longest prefix planning can supply.
+            measured = value.replace(PORTABLE_NAME_PREFIX, "x" * MAX_NAME_PREFIX_LENGTH)
             limit = _AWS_NAME_LIMITS.get(kind)
-            if limit and len(value) > limit:
+            if limit and len(measured) > limit:
                 issues.append(f'{kind}.{name} {attribute} "{value}" exceeds the AWS limit of {limit} characters.')
     return issues
 
@@ -1072,6 +1090,14 @@ def terraform_validate_files(files: dict[str, str]) -> list[str]:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def _tag_artifact(validated: dict[str, Any], context: dict[str, Any], *, source: str) -> dict[str, Any]:
+    """Record how the files were made; portable ones carry their reuse key."""
+    tagged = {**validated, "source": source, "infra_profile": context.get("infra_profile") or "basic"}
+    if context.get("portable"):
+        tagged.update(portable=True, reuse_key=terraform_reuse_key(context))
+    return tagged
+
+
 async def generate_terraform_artifacts(
     context: dict[str, Any],
     *,
@@ -1100,7 +1126,7 @@ async def generate_terraform_artifacts(
                 issues = check_terraform_semantics(validated["files"], context)
                 if not issues:
                     logger.info("[DEPLOYMENT] terraform_artifact_templated")
-                    return validated
+                    return _tag_artifact(validated, context, source="template")
                 logger.warning("[DEPLOYMENT] terraform_template_rejected | issues=%s", issues)
             except TerraformError as exc:
                 logger.warning("[DEPLOYMENT] terraform_template_rejected | error=%s", exc)
@@ -1126,7 +1152,7 @@ async def generate_terraform_artifacts(
                 errors = await asyncio.to_thread(terraform_validate_files, validated["files"])
             if not errors:
                 logger.info("[DEPLOYMENT] terraform_artifact_generated | attempt=%d", attempt)
-                return validated
+                return _tag_artifact(validated, context, source="llm")
             logger.warning(
                 "[DEPLOYMENT] terraform_artifact_generation_retry | attempt=%d | error=%s",
                 attempt, "; ".join(errors)[:500],
@@ -1225,7 +1251,8 @@ def _dockerfile_from_artifact(value: Any) -> str | None:
 
 
 def _terraform_variable_values(source: str, project_name: str, region: str,
-                              discovery: dict[str, Any]) -> dict[str, Any]:
+                              discovery: dict[str, Any],
+                              name_prefix: str | None = None) -> dict[str, Any]:
     project_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", project_name).strip("-").lower() or "app"
     subnets = discovery.get("subnets") or []
     public_subnets = [s for s in subnets if s.get("map_public_ip_on_launch")]
@@ -1235,6 +1262,7 @@ def _terraform_variable_values(source: str, project_name: str, region: str,
     defaults: dict[str, Any] = {
         "region": region,
         "aws_region": region,
+        "name_prefix": name_prefix,
         "project": project_slug,
         "project_name": project_slug,
         "app_name": project_slug,
@@ -1339,6 +1367,171 @@ def _detect_data_services(analysis: dict[str, Any], targets: set[str]) -> set[st
     return services
 
 
+def _application_requirements(
+    *, analysis: dict[str, Any], artifacts: dict[str, Any], strategy_json: dict[str, Any],
+) -> dict[str, Any]:
+    """Deployment requirements derived from the analysis and strategy alone.
+
+    Shared by analysis-time (portable) and plan-time Terraform contexts, so
+    both produce the same reuse key for the same project.
+    """
+    applications = artifacts.get("discovered_apps") or []
+    requirements = artifacts.get("deployment_requirements") or {}
+    required_components = requirements.get("application_components")
+    if not isinstance(required_components, list):
+        required_components = [
+            str(app.get("name")) for app in applications
+            if isinstance(app, dict) and app.get("name")
+            and app.get("type") in {"backend", "frontend", "worker", "static"}
+        ]
+    targets = {
+        str(c.get("target")) for c in strategy_json.get("components") or [] if isinstance(c, dict)
+    }
+    targets.add(str(strategy_json.get("primary_target") or ""))
+    data_services = _detect_data_services(analysis, targets)
+    required_outputs: list[str] = []
+    if "ecs_fargate" in targets:
+        required_outputs += ["ecs_cluster_name", "ecs_service_name", "alb_dns_name"]
+    if "ec2" in targets:
+        required_outputs.append("instance_public_ip")
+    if "ecr" in targets or "ecs_fargate" in targets:
+        required_outputs.append("ecr_repository_url")
+    if data_services & {"postgres", "mysql"}:
+        required_outputs.append("db_endpoint")
+    if "redis" in data_services:
+        required_outputs.append("redis_endpoint")
+    if "mongodb" in data_services:
+        required_outputs.append("mongodb_endpoint")
+    static_hosting = artifacts.get("static_hosting") or "cloudfront"
+    if "s3_cloudfront" in targets:
+        required_outputs.append("s3_bucket_name")
+        required_outputs += (
+            ["website_url"] if static_hosting == "s3_website"
+            else ["cloudfront_distribution_id", "cloudfront_domain_name"]
+        )
+    health_check_path = next(
+        (str((c.get("health_check") or {}).get("path"))
+         for c in strategy_json.get("components") or []
+         if isinstance(c, dict) and c.get("target") == "ecs_fargate"
+         and (c.get("health_check") or {}).get("path")),
+        "/",
+    )
+    container_port = next(
+        (int(app["port"]) for app in applications
+         if isinstance(app, dict) and str(app.get("port") or "").isdigit()),
+        8000,
+    )
+    return {
+        "required_data_services": sorted(data_services),
+        "required_outputs": required_outputs,
+        "container_port": container_port,
+        "health_check_path": health_check_path,
+        "static_hosting": static_hosting,
+        "discovered_apps": applications,
+        "required_application_components": required_components,
+        # The validated deployment strategy decides the AWS targets; the raw
+        # analysis hint is only used for legacy deployments without one.
+        "strategy": {
+            "primary_target": strategy_json.get("primary_target"),
+            "components": [
+                {k: c.get(k) for k in ("name", "target", "component_type", "exposed_ports")}
+                for c in strategy_json.get("components") or [] if isinstance(c, dict)
+            ],
+        } if strategy_json else (artifacts.get("strategy") or analysis.get("recommended_strategy")),
+    }
+
+
+def build_portable_terraform_context(
+    *, project_name: str, project_id: str, infra_profile: str,
+    analysis: dict[str, Any], source_summary: dict[str, Any],
+    artifacts: dict[str, Any], strategy_json: dict[str, Any],
+) -> dict[str, Any]:
+    """Terraform context for project analysis, before any deployment exists.
+
+    Names use var.name_prefix and the provider var.aws_region, so planning can
+    reuse the generated files for any deployment, account and region.
+    """
+    return {
+        "project_name": project_name,
+        "project_id": project_id,
+        "portable": True,
+        "infra_profile": infra_profile,
+        "resource_name_prefix": PORTABLE_NAME_PREFIX,
+        **_application_requirements(
+            analysis=analysis, artifacts=artifacts, strategy_json=strategy_json,
+        ),
+        "source_code_summary": source_summary,
+        "analysis": analysis,
+        "architecture": artifacts.get("architecture") or {},
+        "deployment": {"environment": None, "region": None},
+        "aws_discovery": {},
+    }
+
+
+def terraform_reuse_key(context: dict[str, Any]) -> str:
+    """Fingerprint of every context input that changes the rendered Terraform.
+
+    Analysis-time Terraform is reused at plan time only when the plan
+    context produces the same key. Environment only matters for the basic
+    profile (production enables backups; scalable always has them).
+    """
+    scalable = context.get("infra_profile") == "scalable"
+    environment = (context.get("deployment") or {}).get("environment")
+    payload = {
+        "infra_profile": context.get("infra_profile") or "basic",
+        "strategy": context.get("strategy"),
+        "required_data_services": context.get("required_data_services"),
+        "required_outputs": context.get("required_outputs"),
+        "required_application_components": context.get("required_application_components"),
+        "container_port": context.get("container_port"),
+        "health_check_path": context.get("health_check_path"),
+        "static_hosting": context.get("static_hosting"),
+        "production": None if scalable else environment == "production",
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def reusable_terraform(artifact: Any, context: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Analysis-time Terraform usable for this plan, or (None, reason).
+
+    The files are re-validated against the plan context (region, components,
+    semantic checks) before use; any mismatch falls back to regeneration.
+    """
+    if not isinstance(artifact, dict) or not artifact.get("portable"):
+        return None, "no reusable Terraform from project analysis"
+    if artifact.get("reuse_failed"):
+        return None, "the reused Terraform failed a previous plan"
+    if artifact.get("reuse_key") != terraform_reuse_key(context):
+        return None, "deployment requirements changed since analysis"
+    files = artifact.get("files") or {}
+    if any('data "aws_vpc" "default"' in source for source in files.values() if isinstance(source, str)):
+        from terraform_templates import has_default_vpc
+        if not has_default_vpc(context):
+            return None, "the account has no default VPC"
+    region = str((context.get("deployment") or {}).get("region") or "")
+    try:
+        validated = validate_terraform_artifact(
+            {"files": dict(files), "resource_specifications": artifact.get("resource_specifications")},
+            region=region,
+            required_components=context.get("required_application_components") or [],
+        )
+    except TerraformError as exc:
+        return None, f"validation failed: {exc}"
+    issues = check_terraform_semantics(
+        validated["files"], {**context, "resource_name_prefix": PORTABLE_NAME_PREFIX},
+    )
+    if issues:
+        return None, "semantic checks failed: " + "; ".join(issues)[:300]
+    return {
+        **validated,
+        "portable": True,
+        "reuse_key": artifact.get("reuse_key"),
+        "reused_from_analysis": True,
+    }, ""
+
+
 def build_terraform_generation_context(
     *, project: Any, deployment: Any, account: Any, artifacts: dict[str, Any],
 ) -> dict[str, Any]:
@@ -1348,19 +1541,12 @@ def build_terraform_generation_context(
     trust policies and other credential-adjacent discovery details are never
     sent to the model.
     """
+    from infra_profiles import normalize
+
     discovery = account.discovery_result or {}
     source_summary = project.detailed_analysis or artifacts.get("detailed_analysis") or {}
     analysis = project.analysis_result or artifacts.get("analysis") or {}
-    applications = artifacts.get("discovered_apps") or []
     architecture = artifacts.get("architecture") or {}
-    requirements = artifacts.get("deployment_requirements") or {}
-    required_components = requirements.get("application_components")
-    if not isinstance(required_components, list):
-        required_components = [
-            str(app.get("name")) for app in applications
-            if isinstance(app, dict) and app.get("name")
-            and app.get("type") in {"backend", "frontend", "worker", "static"}
-        ]
 
     def records(key: str, fields: tuple[str, ...], limit: int = 40) -> list[dict[str, Any]]:
         result = []
@@ -1404,67 +1590,20 @@ def build_terraform_generation_context(
         "ecr_repositories": records("ecr_repositories", ("name", "uri")),
     }
     strategy_json = getattr(deployment, "strategy_json", None) or {}
-    targets = {
-        str(c.get("target")) for c in strategy_json.get("components") or [] if isinstance(c, dict)
-    }
-    targets.add(str(strategy_json.get("primary_target") or ""))
-    data_services = _detect_data_services(analysis, targets)
-    required_outputs: list[str] = []
-    if "ecs_fargate" in targets:
-        required_outputs += ["ecs_cluster_name", "ecs_service_name", "alb_dns_name"]
-    if "ec2" in targets:
-        required_outputs.append("instance_public_ip")
-    if "ecr" in targets or "ecs_fargate" in targets:
-        required_outputs.append("ecr_repository_url")
-    if data_services & {"postgres", "mysql"}:
-        required_outputs.append("db_endpoint")
-    if "redis" in data_services:
-        required_outputs.append("redis_endpoint")
-    if "mongodb" in data_services:
-        required_outputs.append("mongodb_endpoint")
-    static_hosting = artifacts.get("static_hosting") or "cloudfront"
-    if "s3_cloudfront" in targets:
-        required_outputs.append("s3_bucket_name")
-        required_outputs += (
-            ["website_url"] if static_hosting == "s3_website"
-            else ["cloudfront_distribution_id", "cloudfront_domain_name"]
-        )
-    health_check_path = next(
-        (str((c.get("health_check") or {}).get("path"))
-         for c in strategy_json.get("components") or []
-         if isinstance(c, dict) and c.get("target") == "ecs_fargate"
-         and (c.get("health_check") or {}).get("path")),
-        "/",
-    )
-    container_port = next(
-        (int(app["port"]) for app in applications
-         if isinstance(app, dict) and str(app.get("port") or "").isdigit()),
-        8000,
-    )
 
     return {
         "project_name": project.name,
         "project_id": str(project.id),
+        "infra_profile": normalize(
+            strategy_json.get("infra_profile") or getattr(project, "infra_profile", None)
+        ),
         "resource_name_prefix": resource_name_prefix(project.name, deployment.id),
-        "required_data_services": sorted(data_services),
-        "required_outputs": required_outputs,
-        "container_port": container_port,
-        "health_check_path": health_check_path,
-        "static_hosting": static_hosting,
+        **_application_requirements(
+            analysis=analysis, artifacts=artifacts, strategy_json=strategy_json,
+        ),
         "source_code_summary": source_summary,
         "analysis": analysis,
         "architecture": architecture,
-        # The validated deployment strategy decides the AWS targets; the raw
-        # analysis hint is only used for legacy deployments without one.
-        "strategy": {
-            "primary_target": strategy_json.get("primary_target"),
-            "components": [
-                {k: c.get(k) for k in ("name", "target", "component_type", "exposed_ports")}
-                for c in strategy_json.get("components") or [] if isinstance(c, dict)
-            ],
-        } if strategy_json else (artifacts.get("strategy") or analysis.get("recommended_strategy")),
-        "discovered_apps": applications,
-        "required_application_components": required_components,
         "deployment": {
             "environment": deployment.environment,
             "region": deployment.region or account.region,
@@ -1483,6 +1622,7 @@ def generate_workspace(
     discovery_ran_at: str | None,
     discovery_result: dict[str, Any],
     required_components: list[str] | None = None,
+    name_prefix: str | None = None,
 ) -> Path:
     workspace = deployment_workspace(deployment_id)
     terraform_dir = workspace / "terraform"
@@ -1509,7 +1649,7 @@ def generate_workspace(
     for filename, content in terraform_files.items():
         (terraform_dir / filename).write_text(content.rstrip() + "\n", encoding="utf-8")
     terraform_variables = _terraform_variable_values(
-        terraform_source, project_name, region, discovery_result
+        terraform_source, project_name, region, discovery_result, name_prefix
     )
     tfvars_lines = [
         f"{name} = {json.dumps(value)}" for name, value in sorted(terraform_variables.items())

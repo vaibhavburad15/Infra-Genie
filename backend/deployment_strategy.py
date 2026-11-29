@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import enum
@@ -176,6 +175,7 @@ class DeploymentStrategy(BaseModel):
     components: List[DeploymentComponent] = Field(default_factory=list)
 
     # Top-level metadata
+    infra_profile: str = "basic"   # "basic" | "scalable" (see infra_profiles)
     primary_target: DeploymentTarget = DeploymentTarget.ec2
     description: str = ""
     rationale: str = ""
@@ -243,6 +243,7 @@ class DeploymentStrategy(BaseModel):
         digest_payload = {
             "strategy_version": self.strategy_version,
             "deployment_id": self.deployment_id,
+            "infra_profile": self.infra_profile,
             "components": [
                 {
                     "name": c.name,
@@ -385,16 +386,21 @@ def select_strategy(
     static_analysis: Dict[str, Any],
     analysis_result: Optional[Dict[str, Any]] = None,
     deployment_plan: Optional[Dict[str, Any]] = None,
+    infra_profile: Optional[str] = None,
 ) -> DeploymentStrategy:
     """Derive a validated deployment strategy from the project's static analysis.
 
     This is a deterministic function — the LLM analysis_result is used only as
     supplementary context to improve descriptions, not to determine targets.
     All target decisions are based on the deterministic static_analysis output.
+    ``infra_profile`` ("basic" | "scalable") changes how each target is sized
+    and made highly available, not which targets are chosen.
 
     The returned strategy is fully validated. Check strategy.is_valid and
     strategy.validation_errors before proceeding to planning.
     """
+    from infra_profiles import SCALABLE, normalize
+    profile = normalize(infra_profile)
     summary = (static_analysis or {}).get("summary", {}) or {}
     components: List[DeploymentComponent] = []
     limitations: List[str] = []
@@ -551,18 +557,26 @@ def select_strategy(
         if has_db:
             components.append(_database_component(static_analysis or {}))
 
+    if profile == SCALABLE and primary_target == DeploymentTarget.ec2:
+        limitations.append(
+            "Scalable profile: this app is deployed to a single EC2 server configured by "
+            "Ansible (no Dockerfile or containerizable framework was detected). Add a "
+            "Dockerfile to get an autoscaling ECS Fargate service instead."
+        )
+
     # ── Rough cost estimate ───────────────────────────────────────────────────
-    cost = _estimate_cost(components)
+    cost = _estimate_cost(components, profile)
 
     strategy = DeploymentStrategy(
         strategy_version=STRATEGY_VERSION,
         deployment_id=deployment_id,
         project_id=project_id,
+        infra_profile=profile,
         components=components,
         primary_target=primary_target,
         description=_describe_strategy(primary_target, components),
         rationale=f"Derived from static analysis: lang={lang}, fw={fw}, "
-                  f"has_docker={has_docker}, has_k8s={has_k8s}.",
+                  f"has_docker={has_docker}, has_k8s={has_k8s}; profile={profile}.",
         limitations=limitations,
         unsupported_requirements=unsupported_reqs,
         cost_estimate=cost,
@@ -579,7 +593,8 @@ def _describe_strategy(target: DeploymentTarget, components: List[DeploymentComp
     return f"{label} deployment with {len(components)} component(s): {', '.join(names)}."
 
 
-def _estimate_cost(components: List[DeploymentComponent]) -> CostEstimate:
+def _estimate_cost(components: List[DeploymentComponent], profile: str = "basic") -> CostEstimate:
+    scalable = profile == "scalable"
     low = 0.0
     high = 0.0
     assumptions: List[str] = []
@@ -588,15 +603,27 @@ def _estimate_cost(components: List[DeploymentComponent]) -> CostEstimate:
         if t == DeploymentTarget.ec2:
             low += 8.0; high += 35.0
             assumptions.append("EC2: t3.micro–t3.small, on-demand pricing, us-east-1.")
+        elif t == DeploymentTarget.ecs_fargate and scalable:
+            low += 75.0; high += 260.0
+            assumptions.append(
+                "ECS Fargate: 2–10 tasks of 0.5 vCPU / 1 GB (autoscaling), ALB, one NAT "
+                "gateway (~$33/mo + data), CloudFront edge, Container Insights."
+            )
         elif t == DeploymentTarget.ecs_fargate:
             low += 12.0; high += 50.0
             assumptions.append("ECS Fargate: 0.25 vCPU / 512 MB, minimal traffic.")
         elif t == DeploymentTarget.s3_cloudfront:
             low += 1.0; high += 10.0
             assumptions.append("S3+CloudFront: 1 GB storage, 10 GB/mo transfer.")
+        elif t == DeploymentTarget.rds and scalable:
+            low += 50.0; high += 120.0
+            assumptions.append("RDS: db.t4g.small, Multi-AZ, 7-day backups, storage autoscaling.")
         elif t == DeploymentTarget.rds:
             low += 15.0; high += 60.0
             assumptions.append("RDS: db.t3.micro PostgreSQL, 20 GB storage, single-AZ.")
+        elif t == DeploymentTarget.documentdb and scalable:
+            low += 120.0; high += 180.0
+            assumptions.append("DocumentDB: two db.t4g.medium instances in different AZs.")
         elif t == DeploymentTarget.documentdb:
             low += 60.0; high += 90.0
             assumptions.append("DocumentDB: one db.t4g.medium instance, storage and I/O billed separately.")

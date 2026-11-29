@@ -28,7 +28,7 @@ from models import (
     User, Organization, Membership, Project, Deployment, CloudAccount,
     Report, AuditLog, AnsibleRun,
     UserCreate, UserOut, TokenResponse, EmailOtpRequest, EmailOtpVerify,
-    ProjectCreate, ProjectOut, DeploymentOut, ReportOut, ApproveDeployment, DeploymentCreate,
+    ProjectCreate, ProjectAnalyzeRequest, ProjectOut, DeploymentOut, ReportOut, ApproveDeployment, DeploymentCreate,
     OrganizationCreate, OrganizationOut, MembershipOut, MembershipInvite,
     AuditLogOut,
     ProjectStatus, DeploymentStatus, CloudAccountStatus, OrgRole,
@@ -419,13 +419,15 @@ async def create_project(payload: ProjectCreate,
     org = await resolve_current_org(current_user, db)
     p = Project(name=payload.name, description=payload.description or "",
                 source_type=payload.source_type, github_url=payload.github_url,
+                infra_profile=payload.infra_profile,
                 owner_id=current_user.id, org_id=org.id)
     db.add(p)
     await db.commit()
     await db.refresh(p)
     db.add(AuditLog(org_id=org.id, actor_id=current_user.id,
                     action="project.create", target_type="project", target_id=str(p.id),
-                    metadata_json={"name": p.name, "source_type": p.source_type}))
+                    metadata_json={"name": p.name, "source_type": p.source_type,
+                                   "infra_profile": p.infra_profile}))
     await db.commit()
     return p
 
@@ -466,6 +468,7 @@ async def upload_project(project_id, file: UploadFile = File(...),
 
 @app.post("/projects/{project_id}/analyze", response_model=ProjectOut, tags=["projects"])
 async def analyze_project(project_id,
+                          payload: Optional[ProjectAnalyzeRequest] = None,
                           current_user: User = Depends(require_user),
                           db: AsyncSession = Depends(get_db)):
     org = await resolve_current_org(current_user, db)
@@ -474,12 +477,15 @@ async def analyze_project(project_id,
     p = res.scalar_one_or_none()
     if not p:
         raise HTTPException(404, "Project not found")
+    if payload and payload.infra_profile:
+        p.infra_profile = payload.infra_profile
     get_queue().enqueue(task_analyze_project, str(project_id), job_timeout=1800)
     p.status = ProjectStatus.analyzing
     await db.commit()
     await db.refresh(p)
     db.add(AuditLog(org_id=org.id, actor_id=current_user.id,
-                    action="project.analyze", target_type="project", target_id=str(p.id)))
+                    action="project.analyze", target_type="project", target_id=str(p.id),
+                    metadata_json={"infra_profile": p.infra_profile}))
     await db.commit()
     return p
 
