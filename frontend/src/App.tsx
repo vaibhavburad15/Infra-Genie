@@ -47,6 +47,64 @@ const pageMeta: Record<Page, { title: string }> = {
   'cloud-accounts': { title: 'Cloud Accounts' },
 };
 
+// ── URL ⇄ workspace state ────────────────────────────────────────────────────
+// Signed-in URLs look like /workspace/<orgId>/<tab>, with deployment sub-pages
+// at /workspace/<orgId>/deployments/<deploymentId>/(review|results).
+
+/** URL segment for each page; the dashboard shows as "overview" to match its label. */
+const pageSlug: Record<Page, string> = {
+  dashboard: 'overview',
+  projects: 'projects',
+  pipelines: 'pipelines',
+  deployments: 'deployments',
+  ansible: 'ansible',
+  agents: 'agents',
+  monitoring: 'monitoring',
+  security: 'security',
+  cost: 'cost',
+  insights: 'insights',
+  reports: 'reports',
+  settings: 'settings',
+  'cloud-accounts': 'cloud-accounts',
+};
+
+const slugToPage = Object.fromEntries(
+  Object.entries(pageSlug).map(([page, slug]) => [slug, page as Page]),
+) as Record<string, Page>;
+
+const WORKSPACE_PREFIX = '/workspace/';
+
+function buildWorkspacePath(workspaceId: string, page: Page, subPage: SubPageState | null): string {
+  const base = `${WORKSPACE_PREFIX}${encodeURIComponent(workspaceId)}`;
+  if (subPage) {
+    const action = subPage.page === 'deployment-results' ? 'results' : 'review';
+    return `${base}/${pageSlug.deployments}/${encodeURIComponent(subPage.deploymentId)}/${action}`;
+  }
+  return `${base}/${pageSlug[page]}`;
+}
+
+/** Reads the page and sub-page from the URL; anything unrecognised lands on the overview. */
+function parseWorkspacePath(pathname: string): { page: Page; subPage: SubPageState | null } {
+  const fallback = { page: 'dashboard' as Page, subPage: null };
+  if (!pathname.startsWith(WORKSPACE_PREFIX)) return fallback;
+
+  // ['<orgId>', '<tab>', '<deploymentId>?', '<action>?']
+  const [, tab, deploymentId, action] = pathname.slice(WORKSPACE_PREFIX.length).split('/');
+  const page = slugToPage[tab ?? ''];
+  if (!page) return fallback;
+
+  if (page === 'deployments' && deploymentId && (action === 'review' || action === 'results')) {
+    return {
+      page,
+      subPage: {
+        page: action === 'results' ? 'deployment-results' : 'deployment-review',
+        deploymentId: decodeURIComponent(deploymentId),
+      },
+    };
+  }
+  return { page, subPage: null };
+}
+
 function AuthGate() {
   const { user, isLoading } = useAuth();
   const getRouteFromPath = () => {
@@ -85,6 +143,16 @@ function AuthGate() {
     setAuthView('register');
   };
 
+  // After sign-out, leave the workspace URL behind so the address bar says /login.
+  useEffect(() => {
+    if (isLoading || user) return;
+    if (window.location.pathname.startsWith(WORKSPACE_PREFIX)) {
+      window.history.replaceState(null, '', '/login');
+      setPublicRoute('login');
+      setAuthView('login');
+    }
+  }, [user, isLoading]);
+
   if (isLoading) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-canvas">
@@ -105,12 +173,13 @@ function AuthGate() {
     );
   }
 
-  return <Dashboard />;
+  return <Dashboard workspaceId={user.current_org_id || 'personal'} />;
 }
 
-function Dashboard() {
-  const [activePage, setActivePage] = useState<Page>('dashboard');
-  const [subPage, setSubPage] = useState<SubPageState | null>(null);
+function Dashboard({ workspaceId }: { workspaceId: string }) {
+  // Start on whatever tab the URL names, so reloads and shared links keep their place.
+  const [activePage, setActivePage] = useState<Page>(() => parseWorkspacePath(window.location.pathname).page);
+  const [subPage, setSubPage] = useState<SubPageState | null>(() => parseWorkspacePath(window.location.pathname).subPage);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
@@ -136,6 +205,33 @@ function Dashboard() {
     setActivePage(page);
     setMobileNavOpen(false);
   };
+
+  // Keep the address bar in step with the workspace and the open tab. The first
+  // sync replaces the entry (e.g. /login) so Back doesn't return to the login URL.
+  const hasSyncedUrl = useRef(false);
+  useEffect(() => {
+    const path = buildWorkspacePath(workspaceId, activePage, subPage);
+    if (window.location.pathname !== path) {
+      if (hasSyncedUrl.current) window.history.pushState(null, '', path);
+      else window.history.replaceState(null, '', path);
+    }
+    hasSyncedUrl.current = true;
+  }, [workspaceId, activePage, subPage]);
+
+  // Browser Back/Forward moves between tabs.
+  useEffect(() => {
+    const onPopState = () => {
+      const { page, subPage: sub } = parseWorkspacePath(window.location.pathname);
+      // Back to a public URL (e.g. /login) while signed in: stay in the workspace.
+      if (!window.location.pathname.startsWith(WORKSPACE_PREFIX)) {
+        window.history.replaceState(null, '', buildWorkspacePath(workspaceId, page, sub));
+      }
+      setActivePage(page);
+      setSubPage(sub);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [workspaceId]);
 
   // Each page starts at the top of the shared scroll region.
   useEffect(() => {
