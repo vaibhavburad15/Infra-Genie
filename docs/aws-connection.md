@@ -420,6 +420,81 @@ logs:CreateLogGroup, logs:PutLogEvents
 
 This list will be finalised after the deployment workflow is completely built.
 
+Production readiness and AWS requests (section 10a) additionally need:
+
+```
+servicequotas:GetServiceQuota, servicequotas:GetAWSDefaultServiceQuota,
+servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota,
+servicequotas:RequestServiceQuotaIncrease, servicequotas:GetRequestedServiceQuotaChange
+cloudwatch:GetMetricStatistics                  (quota usage from AWS/Usage)
+cloudfront:ListDistributions, cloudfront:CreateDistribution   (access check, see 10a)
+support:DescribeSeverityLevels, support:DescribeServices, support:CreateCase,
+support:DescribeCases, support:DescribeCommunications, support:AddCommunicationToCase
+iam:GetRole, iam:CreateServiceLinkedRole        (ECS / OpenSearch roles; Service Quotas' own role)
+ec2:CreateDefaultVpc, ec2:DescribeInstanceTypes, ec2:DescribeInstanceTypeOfferings
+ssm:GetParametersByPath                         (regional service list)
+ses:GetAccount, ses:PutAccountDetails           (SES production access)
+elasticloadbalancing:DescribeLoadBalancers, rds:DescribeDBInstances, rds:DescribeDBClusters,
+eks:ListClusters, elasticache:DescribeCacheClusters, es:ListDomainNames
+```
+
+---
+
+## 10a. Production Readiness and AWS Requests
+
+Readiness checks whether a specific deployment can actually be created in the account.
+What is checked comes from that deployment's **Terraform**: the vetted template or whatever
+services the LLM generator chose. `backend/terraform_demand.py` reads the Terraform (newest
+deployment plan, else the project analysis) and derives:
+
+- **Every AWS service used.** Each is checked against the region's service list (SSM
+  global-infrastructure parameters), so a service the region does not offer is caught.
+- **Quota-limited capacity**, computed from the resources:
+  - EC2 vCPUs per instance family (standard, G/VT, P, Inf, Trn, DL, X, F), from instances,
+    Auto Scaling groups (max size) and EKS node groups
+  - Fargate vCPUs (task CPU × max tasks, plus one task for rolling deploys)
+  - Lambda concurrency
+  - VPCs, internet gateways, NAT gateways, Elastic IPs
+  - Application, Network, Gateway and Classic load balancers
+  - EKS clusters, RDS instances and clusters, ElastiCache nodes, OpenSearch domains
+  - CloudFront distributions
+- **Instance types**, checked to be offered in the region.
+- **Account prerequisites**: CloudFront verification, SES production access, service-linked
+  roles (ECS; OpenSearch in a VPC) and the default VPC when the Terraform reads it.
+
+With no project chosen, a baseline for the Basic / Scalable profile is checked.
+`backend/aws_readiness.py` fetches the facts (cached per account, merged across projects)
+and evaluates them. Each discovery scan checks every project in the workspace.
+
+| Problem | Fix Infra Genie offers |
+|---|---|
+| Quota minus usage is below what the deployment needs (or below the production recommendation, e.g. Lambda concurrency 1000 on scalable) | Service Quotas increase request (any support plan) |
+| CloudFront not enabled for the account | AWS Support case: filed via the Support API on Business support or higher; on Basic support, a pre-filled case the user pastes into the console |
+| SES sandbox | SES production access request through the SES API (any plan) |
+| Missing service-linked role, missing default VPC | Created directly |
+| Instance type or service not offered in the region | Shown; the user changes the plan or the region |
+
+Resources inside Terraform modules, and counts that cannot be resolved (`count = length(var.x)`),
+are listed as assumptions in the UI.
+
+**CloudFront access check.** An account with distributions can obviously use CloudFront.
+Otherwise the check sends a `CreateDistribution` whose default behaviour targets an origin
+that does not exist, so it can never succeed. An unverified account is refused with
+"must be verified"; any other refusal means AWS got past the account check. The second case
+is reported as "No restriction detected" rather than confirmed. A later deployment that fails
+with the CloudFront verification error overrides it.
+
+**Nothing is filed without confirmation.** The user reviews exactly what will be requested
+(quota from → to, or the full support case text, both editable) and confirms.
+
+**Tracking.** Requests are stored in `aws_service_requests`. The API process re-checks open
+requests every 10 minutes (`track_open_requests_forever`), and the UI's **Check AWS for
+updates** does it on demand. Status changes and AWS replies are appended to the request's
+timeline. When AWS waits on the customer (`pending-customer-action`), the request becomes
+`action_required` and the Cloud Accounts page shows a banner. Replies can be sent from Infra
+Genie when the Support API is available. Console-filed cases cannot be read through the API,
+so they are tracked by re-running the CloudFront check until it passes.
+
 ---
 
 ## 11. Troubleshooting

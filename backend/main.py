@@ -84,6 +84,9 @@ EMAIL_OTP_STORE: dict[str, EmailOtpEntry] = {}
 @app.on_event("startup")
 async def startup():
     await init_db()
+    # Re-check AWS requests (quota increases, support cases) filed for users.
+    from readiness_routes import track_open_requests_forever
+    app.state.aws_request_tracker = asyncio.create_task(track_open_requests_forever())
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1521,3 +1524,9 @@ app.include_router(cloud_router)
 # Discovers VPCs, subnets, EC2, EKS, RDS, S3, load balancers, IAM, ECR.
 from discovery_routes import router as discovery_router
 app.include_router(discovery_router)
+
+# ── AWS production readiness + requests filed with AWS ───────────────────────
+# Quotas / account restrictions a deployment needs, and the quota increases /
+# support cases Infra Genie files (after the user confirms) and tracks.
+from readiness_routes import router as readiness_router
+app.include_router(readiness_router)

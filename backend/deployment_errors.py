@@ -193,9 +193,10 @@ def classify_failure(
             "AWS blocks CloudFront for new or recently created accounts until AWS Support "
             "verifies them. This is an account restriction, not a missing IAM permission."
             + (f"\n\nAWS request ID: {request_id.group(1)}" if request_id else ""),
-            "Open AWS Support Center (https://console.aws.amazon.com/support/home#/) > Create case > "
-            "Account and billing, ask them to enable CloudFront for this account and include the "
-            "request ID above. Until then you can host the site on S3 website hosting.",
+            "Go to Cloud Accounts > AWS Discovery > Production readiness and choose "
+            "\"Request CloudFront access\": Infra Genie prepares the AWS Support case, files it "
+            "where your support plan allows, and tracks it until AWS enables CloudFront. Until "
+            "then you can host the site on S3 website hosting.",
             resolutions or [retry], raw,
         )
 

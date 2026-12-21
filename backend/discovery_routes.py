@@ -103,6 +103,19 @@ async def run_discovery(
             detail=f"Discovery failed: {str(exc)}",
         )
 
+    # Production readiness runs with every scan: everything the workspace's
+    # projects' Terraform will create (quotas, region availability, CloudFront,
+    # SES, service-linked roles), so the user sees blockers before deploying. It must never fail
+    # the discovery itself.
+    readiness_error = None
+    try:
+        from readiness_routes import run_readiness_for_workspace
+        record = await _get_account_for_user(db, connection_id, current_user.id)
+        await run_readiness_for_workspace(db, record, current_user)
+    except Exception as exc:
+        readiness_error = getattr(exc, "message", None) or str(exc)
+        logger.warning("[DISCOVERY] readiness check failed | connection=%s | %s", connection_id, readiness_error)
+
     logger.info(
         "[AUDIT] aws_discovery.completed | user=%s | connection=%s | vpcs=%d | ec2=%d",
         current_user.id, connection_id,
@@ -115,6 +128,7 @@ async def run_discovery(
         "connection_id": str(connection_id),
         "discovered_at": result.get("discovered_at"),
         "result": result,
+        "readiness_error": readiness_error,
     }
 
 

@@ -1082,6 +1082,8 @@ export interface DiscoveryResponse {
   connection_id: string;
   discovered_at: string | null;
   result: DiscoveryResult;
+  /** Set when the production readiness check that runs with discovery failed. */
+  readiness_error?: string | null;
 }
 
 export interface DiscoverySummaryResponse {
@@ -1112,5 +1114,239 @@ export async function getAWSDiscoveryResult(connectionId: string): Promise<Disco
 export async function getAWSDiscoverySummary(connectionId: string): Promise<DiscoverySummaryResponse> {
   return request<DiscoverySummaryResponse>(
     `/api/cloud/aws/${encodeURIComponent(connectionId)}/discover/summary`,
+  );
+}
+
+// ── AWS production readiness + requests filed with AWS ───────────────────────
+
+export type ReadinessCheckStatus = 'ok' | 'warning' | 'action_needed' | 'in_progress' | 'unknown';
+
+export type ReadinessOverall = 'not_checked' | 'ready' | 'ready_with_warnings' | 'waiting_on_aws' | 'blocked';
+
+export type AWSRequestStatus =
+  | 'submitted' | 'pending' | 'case_opened' | 'action_required' | 'awaiting_user'
+  | 'approved' | 'resolved' | 'denied' | 'failed' | 'closed';
+
+export interface ReadinessQuota {
+  service_code: string;
+  quota_code: string;
+  name: string;
+  value: number;
+  /** null when usage does not apply (e.g. Lambda concurrency) or could not be read */
+  usage: number | null;
+  needed: number;
+  available: number;
+  recommended: number | null;
+  adjustable: boolean;
+  console_url: string;
+  pending_aws_request: { id: string; status: string; desired_value: number | null; case_id: string | null } | null;
+}
+
+export interface ReadinessFixInput {
+  name: string;
+  label: string;
+  value: string;
+  required?: boolean;
+  multiline?: boolean;
+  placeholder?: string;
+  options?: string[];
+}
+
+export interface ReadinessFix {
+  type: 'quota_increase' | 'support_case' | 'ses_production' | 'auto_fix' | 'manual';
+  label: string;
+  description: string;
+  desired_value?: number;
+  /** support_case only: "support_api" files it for you, "console" means you paste it into AWS. */
+  channel?: 'support_api' | 'console';
+  /** Editable text sent with the request (support case subject/body, SES website/use case). */
+  inputs?: ReadinessFixInput[];
+}
+
+export interface ReadinessCheck {
+  key: string;
+  title: string;
+  category: string;
+  why: string;
+  status: ReadinessCheckStatus;
+  summary: string;
+  detail: string;
+  /** Terraform resources that need this (e.g. aws_ecs_service.api). */
+  used_by: string[];
+  /** How the requirement was computed (task sizes, instance counts…). */
+  notes: string[];
+  quota: ReadinessQuota | null;
+  fix: ReadinessFix | null;
+  request: AWSServiceRequest | null;
+}
+
+export interface ReadinessService {
+  key: string;
+  label: string;
+  resource_count: number;
+  resources: string[];
+  /** Offered in the account's region; null = global service or not checked. */
+  available: boolean | null;
+}
+
+export interface ReadinessTarget {
+  kind: 'project' | 'baseline';
+  project_id: string | null;
+  project_name: string | null;
+  terraform_source: 'deployment_plan' | 'project_analysis' | 'baseline';
+  profile: InfraProfile;
+  profile_label: string;
+  resource_count: number;
+}
+
+export interface Readiness {
+  target: ReadinessTarget;
+  checked_at: string | null;
+  account_id: string | null;
+  region: string | null;
+  /** true: Business support or higher (cases filed via API); false: Basic plan; null: unknown. */
+  support_api: boolean | null;
+  overall: ReadinessOverall;
+  counts: Record<ReadinessCheckStatus, number>;
+  checks: ReadinessCheck[];
+  services: ReadinessService[];
+  /** Parts of the Terraform that could not be read exactly. */
+  assumptions: string[];
+}
+
+/** A workspace project whose deployment can be checked against this account. */
+export interface ReadinessProjectOption {
+  project_id: string;
+  project_name: string;
+  infra_profile: InfraProfile;
+  terraform_source: 'deployment_plan' | 'project_analysis' | 'none';
+  resource_count: number;
+  services: string[];
+  updated_at: string | null;
+}
+
+/** What to check: a project's Terraform, or a profile baseline when no project is chosen. */
+export type ReadinessSelector = { projectId: string } | { profile: InfraProfile };
+
+export interface AWSCaseMessage {
+  at: string;
+  from: string;
+  from_aws: boolean;
+  body: string;
+}
+
+export interface AWSRequestEvent {
+  at: string;
+  status: AWSRequestStatus;
+  message: string;
+}
+
+export interface AWSServiceRequest {
+  id: string;
+  cloud_account_id: string;
+  requirement_key: string;
+  kind: 'quota_increase' | 'support_case' | 'ses_production' | 'auto_fix';
+  channel: 'service_quotas' | 'support_api' | 'console' | 'ses_api' | 'direct';
+  title: string;
+  status: AWSRequestStatus;
+  is_open: boolean;
+  needs_user: boolean;
+  aws_status: string | null;
+  region: string | null;
+  quota_name: string | null;
+  current_value: number | null;
+  desired_value: number | null;
+  aws_request_id: string | null;
+  aws_case_id: string | null;
+  display_case_id: string | null;
+  case_url: string | null;
+  create_case_url: string | null;
+  subject: string | null;
+  body: string | null;
+  communications: AWSCaseMessage[];
+  events: AWSRequestEvent[];
+  error: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  last_checked_at: string | null;
+  resolved_at: string | null;
+  /** Only on /requests/attention */
+  aws_account_id?: string;
+}
+
+const awsPath = (connectionId: string) => `/api/cloud/aws/${encodeURIComponent(connectionId)}`;
+const jsonPost = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+const readinessQuery = (target: ReadinessSelector) =>
+  'projectId' in target ? `project_id=${encodeURIComponent(target.projectId)}` : `profile=${target.profile}`;
+
+/** Projects in the workspace whose deployment can be checked against this account. */
+export async function listReadinessTargets(connectionId: string): Promise<ReadinessProjectOption[]> {
+  return request<ReadinessProjectOption[]>(`${awsPath(connectionId)}/readiness/targets`);
+}
+
+/** Readiness of a project's deployment (or a baseline) from stored facts — no AWS calls. */
+export async function getAWSReadiness(connectionId: string, target: ReadinessSelector) {
+  return request<{ status: 'SUCCESS' | 'NOT_RUN'; readiness: Readiness }>(
+    `${awsPath(connectionId)}/readiness?${readinessQuery(target)}`,
+  );
+}
+
+/** Fetch from AWS everything the target's Terraform needs, then evaluate. */
+export async function runAWSReadiness(connectionId: string, target: ReadinessSelector) {
+  return request<{ status: 'SUCCESS'; readiness: Readiness }>(
+    `${awsPath(connectionId)}/readiness?${readinessQuery(target)}`,
+    { method: 'POST' },
+  );
+}
+
+export async function listAWSRequests(connectionId: string): Promise<AWSServiceRequest[]> {
+  return request<AWSServiceRequest[]>(`${awsPath(connectionId)}/requests`);
+}
+
+/** File a fix the user confirmed (quota increase, support case, or direct fix). */
+export async function fileAWSRequest(
+  connectionId: string,
+  body: {
+    requirement_key: string;
+    project_id?: string;
+    profile?: InfraProfile;
+    desired_value?: number;
+    inputs?: Record<string, string>;
+  },
+): Promise<AWSServiceRequest> {
+  return request<AWSServiceRequest>(`${awsPath(connectionId)}/requests`, jsonPost(body));
+}
+
+/** Ask AWS for updates on this account's open requests now. */
+export async function refreshAWSRequests(connectionId: string): Promise<AWSServiceRequest[]> {
+  return request<AWSServiceRequest[]>(`${awsPath(connectionId)}/requests/refresh`, { method: 'POST' });
+}
+
+/** Requests across all accounts that are waiting on the user. */
+export async function listAWSRequestsNeedingAttention(): Promise<AWSServiceRequest[]> {
+  return request<AWSServiceRequest[]>('/api/cloud/aws/requests/attention');
+}
+
+export async function replyToAWSRequest(requestId: string, message: string): Promise<AWSServiceRequest> {
+  return request<AWSServiceRequest>(
+    `/api/cloud/aws/requests/${encodeURIComponent(requestId)}/reply`, jsonPost({ message }),
+  );
+}
+
+/** Record the case ID of a case the user filed in the AWS console. */
+export async function recordAWSConsoleCase(requestId: string, caseId: string): Promise<AWSServiceRequest> {
+  return request<AWSServiceRequest>(
+    `/api/cloud/aws/requests/${encodeURIComponent(requestId)}/case`, jsonPost({ case_id: caseId }),
+  );
+}
+
+export async function closeAWSRequest(requestId: string, resolved: boolean): Promise<AWSServiceRequest> {
+  return request<AWSServiceRequest>(
+    `/api/cloud/aws/requests/${encodeURIComponent(requestId)}/close`, jsonPost({ resolved }),
   );
 }

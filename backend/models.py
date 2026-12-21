@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, AsyncGenerator, List, Literal, Optional
 
 from sqlalchemy import (
-    String, Text, DateTime, Boolean, ForeignKey, Integer,
+    String, Text, DateTime, Boolean, ForeignKey, Integer, Float,
     JSON, Enum as SAEnum, Index, text,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -138,6 +138,13 @@ async def init_db():
         await conn.execute(text(
             "ALTER TABLE cloud_accounts ADD COLUMN IF NOT EXISTS "
             "discovery_ran_at TIMESTAMP"))
+        # Production readiness facts (quotas, account restrictions) — see aws_readiness.py
+        await conn.execute(text(
+            "ALTER TABLE cloud_accounts ADD COLUMN IF NOT EXISTS "
+            "readiness_result JSON"))
+        await conn.execute(text(
+            "ALTER TABLE cloud_accounts ADD COLUMN IF NOT EXISTS "
+            "readiness_checked_at TIMESTAMP"))
         # Remove subscription-related columns and table (idempotent)
         await conn.execute(text(
             "DROP TABLE IF EXISTS subscriptions CASCADE"))
@@ -430,8 +437,67 @@ class CloudAccount(Base):
     # AWS Discovery (added v4)
     discovery_result: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     discovery_ran_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Production readiness facts: quotas, usage and account restrictions.
+    # Evaluated per infra profile on read (aws_readiness.evaluate).
+    readiness_result: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    readiness_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     user: Mapped["User"] = relationship("User")
+
+
+class AWSServiceRequest(Base):
+    """
+    A request Infra Genie filed with AWS on the user's behalf (after the user
+    confirmed it) so the account can run a production deployment:
+
+      kind = quota_increase  Service Quotas increase (any support plan)
+      kind = support_case    AWS Support case, e.g. CloudFront account verification.
+                             channel "support_api" when filed through the API
+                             (Business support or higher), "console" when the
+                             user files our pre-filled text in the AWS console.
+      kind = auto_fix        Something Infra Genie created directly, e.g. the
+                             ECS service-linked role or a default VPC.
+
+    Open requests are re-checked in the background (aws_readiness.refresh_request)
+    and every status change / AWS reply is appended to `events` / `communications`.
+    """
+    __tablename__ = "aws_service_requests"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    cloud_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cloud_accounts.id"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    requirement_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    aws_status: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    region: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+
+    # Service Quotas
+    service_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    quota_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    quota_name: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    current_value: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    desired_value: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    aws_request_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+
+    # AWS Support
+    aws_case_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    display_case_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    subject: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    body: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    communications: Mapped[Optional[List[dict[str, Any]]]] = mapped_column(JSON, nullable=True, default=list)
+    events: Mapped[Optional[List[dict[str, Any]]]] = mapped_column(JSON, nullable=True, default=list)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    last_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class AgentConfig(Base):

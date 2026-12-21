@@ -51,13 +51,16 @@ import {
   runAWSDiscovery,
   getAWSDiscoveryResult,
   getAWSConnectionSetup,
+  listAWSRequestsNeedingAttention,
   ApiError,
+  type AWSServiceRequest,
   type CloudAccountConnectResponse,
   type CloudAccountOut,
   type CloudAccountStatus,
   type DiscoveryResult,
 } from '@/api';
 import AWSConnectWizard from '@/components/AWSConnectWizard';
+import ProductionReadinessPanel from '@/components/ProductionReadiness';
 import { PageHeader, StatCard, LoadingState } from '@/components/ui';
 
 // ── Status helpers ────────────────────────────────────────────────────────────
@@ -371,15 +374,20 @@ function DiscoveryPanel({ account, onDiscoveryComplete }: DiscoveryPanelProps) {
   const [result, setResult] = useState<DiscoveryResult | null>(null);
   const [error, setError] = useState('');
   const [discoveredAt, setDiscoveredAt] = useState<string | null>(account.discovery_ran_at);
+  const [scanCount, setScanCount] = useState(0);
+  const [readinessError, setReadinessError] = useState('');
 
   const handleRunDiscovery = async () => {
     setRunning(true);
     setError('');
+    setReadinessError('');
     setResult(null);
     try {
       const resp = await runAWSDiscovery(account.id);
       setResult(resp.result);
       setDiscoveredAt(resp.discovered_at);
+      setReadinessError(resp.readiness_error ?? '');
+      setScanCount((n) => n + 1);
       onDiscoveryComplete();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Discovery failed.');
@@ -439,7 +447,8 @@ function DiscoveryPanel({ account, onDiscoveryComplete }: DiscoveryPanelProps) {
           </div>
           <p className="text-xs">
             Discovering VPCs, subnets, EC2, EKS, RDS, S3, load balancers, security groups,
-            ECR, and IAM roles. This may take 10–20 seconds.
+            ECR, and IAM roles, then checking service quotas, CloudFront access and account
+            setup for production. This may take 20–40 seconds.
           </p>
           <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-blue-100">
             <div className="h-full w-3/4 animate-pulse rounded-full bg-blue-400" />
@@ -453,6 +462,24 @@ function DiscoveryPanel({ account, onDiscoveryComplete }: DiscoveryPanelProps) {
           <XCircle size={16} className="mt-0.5 shrink-0" />
           <span>{error}</span>
         </div>
+      )}
+
+      {readinessError && (
+        <div className="flex items-start gap-2 rounded-[10px] border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="alert">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+          <span>Discovery finished, but the production readiness check failed: {readinessError}</span>
+        </div>
+      )}
+
+      {/* What a production deployment needs, and the requests filed with AWS to get it */}
+      {!running && (
+        <div className="rounded-[10px] border border-gray-200 bg-white p-4">
+          <ProductionReadinessPanel account={account} refreshKey={scanCount} />
+        </div>
+      )}
+
+      {(discoveredAt || result) && !running && (
+        <h3 className="section-title pt-1">Existing resources</h3>
       )}
 
       {/* Summary banner for accounts that have been scanned but result not loaded yet */}
@@ -809,10 +836,13 @@ export default function CloudAccountsPage() {
     else setActionError(err instanceof Error ? err.message : fallback);
   };
   const [actionSuccess, setActionSuccess] = useState('');
+  const [needsAttention, setNeedsAttention] = useState<AWSServiceRequest[]>([]);
 
   const loadAccounts = useCallback(async () => {
     setLoading(true);
     setLoadError('');
+    // Requests where AWS (or the console filing step) is waiting on the user.
+    listAWSRequestsNeedingAttention().then(setNeedsAttention).catch(() => setNeedsAttention([]));
     try {
       const data = await listAWSConnections();
       setAccounts(data);
@@ -995,6 +1025,28 @@ export default function CloudAccountsPage() {
         </div>
       )}
 
+      {needsAttention.length > 0 && (
+        <div className="flex items-start gap-3 rounded-[10px] border border-amber-200 bg-amber-50 px-4 py-3 text-amber-950" role="status">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-600" />
+          <div className="text-[13px] leading-5">
+            <p className="font-semibold">
+              {needsAttention.length === 1 ? 'One AWS request needs' : `${needsAttention.length} AWS requests need`} your attention
+            </p>
+            <ul className="mt-0.5 list-disc pl-4">
+              {needsAttention.map((r) => (
+                <li key={r.id}>
+                  {r.title} (account <span className="font-mono">{r.aws_account_id}</span>):{' '}
+                  {r.status === 'awaiting_user'
+                    ? 'file the prepared case in the AWS console and enter its case ID.'
+                    : 'AWS replied and is waiting for your answer.'}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1 text-amber-800">Open AWS Discovery on the account to see the details.</p>
+          </div>
+        </div>
+      )}
+
       {/* Wizard modal */}
       {/* Portalled to <body> so the overlay sits outside the page's scroll region. */}
       {showWizard && createPortal(
@@ -1071,8 +1123,9 @@ export default function CloudAccountsPage() {
           <span className="font-medium text-gray-700">Security:</span> Infra Genie never stores
           your AWS access keys or secret keys. All access uses temporary STS credentials
           obtained via cross-account IAM role assumption with a unique External ID per
-          connection. Discovery calls are read-only (Describe / List) — no resources are
-          created or modified during scanning.
+          connection. Discovery calls are read-only (Describe / List). The readiness check adds one
+          CloudFront request that is invalid on purpose, so AWS rejects it and nothing is created. Quota
+          requests, support cases and fixes are only filed after you confirm them.
         </p>
       </div>
     </div>
