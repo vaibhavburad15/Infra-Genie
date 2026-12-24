@@ -399,7 +399,7 @@ def select_strategy(
     The returned strategy is fully validated. Check strategy.is_valid and
     strategy.validation_errors before proceeding to planning.
     """
-    from infra_profiles import SCALABLE, normalize
+    from deployment.infra_profiles import SCALABLE, normalize
     profile = normalize(infra_profile)
     summary = (static_analysis or {}).get("summary", {}) or {}
     components: List[DeploymentComponent] = []

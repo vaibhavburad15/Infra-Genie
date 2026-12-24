@@ -23,7 +23,7 @@ import re
 from collections import defaultdict
 from typing import Any, Iterable, Optional
 
-import infra_profiles
+from deployment import infra_profiles
 
 # ── Services ──────────────────────────────────────────────────────────────────
 # Terraform resource-type prefix -> (display label, SSM global-infrastructure

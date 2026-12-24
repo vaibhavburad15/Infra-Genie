@@ -25,8 +25,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-import cicd_pipeline as cp
-from github_client import GitHubClient, GitHubError, parse_repo
+from cicd import pipeline as cp
+from cicd.github_client import GitHubClient, GitHubError, parse_repo
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +69,8 @@ def role_is_stale(pipe: Any) -> bool:
 
 def github_token(db: Any, user_id: Any) -> Optional[str]:
     """The user's decrypted GitHub token (sync session), or None."""
-    from models import GitHubConnection
-    import secret_box
+    from core.models import GitHubConnection
+    from core import secret_box
 
     if not user_id:
         return None
@@ -101,13 +101,13 @@ def render(pipe: Any) -> None:
 
 def queue_generation(deployment_id: Any, repo: Optional[str] = None, branch: Optional[str] = None,
                      user_id: Optional[str] = None) -> None:
-    from tasks import get_queue
+    from jobs.tasks import get_queue
     get_queue().enqueue(task_generate_cicd, str(deployment_id), repo, branch,
                         str(user_id) if user_id else None, job_timeout=1200)
 
 
 def queue_setup(pipeline_id: Any, user_id: Any, create_role: bool, open_pr: bool) -> None:
-    from tasks import get_queue
+    from jobs.tasks import get_queue
     get_queue().enqueue(task_setup_cicd, str(pipeline_id), str(user_id), create_role, open_pr,
                         job_timeout=1800)
 
@@ -131,7 +131,7 @@ def _components(deployment: Any) -> list[dict[str, Any]]:
 def _facts_from_outputs(deployment: Any, source_dir: Path, workspace: Path) -> list[dict[str, Any]]:
     """Rebuild the `ci` facts for deployments made before the adapter recorded
     them, the same way the adapter would choose the Dockerfile / site folder."""
-    from deployment_adapter import _ansible_settings, _frontend_dir, _select_dockerfile, _API_URL_ENV_NAMES
+    from deployment.adapter import _ansible_settings, _frontend_dir, _select_dockerfile, _API_URL_ENV_NAMES
 
     outputs = deployment.deployment_outputs or {}
     region = deployment.region or "us-east-1"
@@ -217,7 +217,7 @@ def _layout(root: Path, limit: int = 60) -> list[str]:
 
 
 async def _llm_steps(target: dict[str, Any], layout: list[str]) -> list[dict[str, Any]]:
-    from llm import chat
+    from core.llm import chat
 
     system = ("You write GitHub Actions workflow steps that release an application to AWS. "
               "Return ONLY a YAML list of steps, no prose.")
@@ -239,7 +239,7 @@ async def _llm_steps(target: dict[str, Any], layout: list[str]) -> list[dict[str
 
 
 def _llm_enabled(db: Any, owner_id: Any) -> bool:
-    from models import AgentConfig
+    from core.models import AgentConfig
     cfg = db.query(AgentConfig).filter(AgentConfig.user_id == owner_id,
                                        AgentConfig.agent_id == "cicd").first()
     return cfg is None or cfg.enabled is not False
@@ -268,10 +268,10 @@ def _repo_workflows(client: GitHubClient, repo: str, branch: str) -> Optional[li
 
 def task_generate_cicd(deployment_id: str, repo: Optional[str] = None, branch: Optional[str] = None,
                        user_id: Optional[str] = None) -> None:
-    from models import CIPipeline, CloudAccount, Deployment, DeploymentStatus, Project
-    from deployment_adapter import _project_source_dir
-    from deployment_planner import deployment_workspace
-    from tasks import _get_sync_session, _record_agent_run
+    from core.models import CIPipeline, CloudAccount, Deployment, DeploymentStatus, Project
+    from deployment.adapter import _project_source_dir
+    from deployment.planner import deployment_workspace
+    from jobs.tasks import _get_sync_session, _record_agent_run
 
     db = _get_sync_session()
     pipe = None
@@ -429,7 +429,7 @@ def _attach_ssm_profile(session: Any, target: dict[str, Any], profile: str) -> d
 
 def _apply_role(pipe: Any, deployment: Any, account: Any) -> None:
     import boto3
-    from deployment_planner import (
+    from deployment.planner import (
         _terraform_command, _with_plugin_cache, assume_role_environment, deployment_workspace,
     )
 
@@ -520,8 +520,8 @@ def _open_pr(pipe: Any, token: Optional[str]) -> None:
 
 
 def task_setup_cicd(pipeline_id: str, user_id: str, create_role: bool, open_pr: bool) -> None:
-    from models import CIPipeline, CloudAccount, Deployment
-    from tasks import _get_sync_session
+    from core.models import CIPipeline, CloudAccount, Deployment
+    from jobs.tasks import _get_sync_session
 
     db = _get_sync_session()
     try:

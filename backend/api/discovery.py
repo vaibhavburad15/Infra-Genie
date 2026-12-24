@@ -9,10 +9,10 @@ from jose import JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models import get_db, User, CloudAccount, CloudAccountStatus
-from aws_connection import AWSConnectionError
-from aws_discovery import aws_discovery_service
-from config import settings
+from core.models import get_db, User, CloudAccount, CloudAccountStatus
+from aws.connection import AWSConnectionError
+from aws.discovery import aws_discovery_service
+from core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ async def run_discovery(
     # the discovery itself.
     readiness_error = None
     try:
-        from readiness_routes import run_readiness_for_workspace
+        from api.readiness import run_readiness_for_workspace
         record = await _get_account_for_user(db, connection_id, current_user.id)
         await run_readiness_for_workspace(db, record, current_user)
     except Exception as exc:

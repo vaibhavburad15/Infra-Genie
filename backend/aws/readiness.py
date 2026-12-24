@@ -38,8 +38,8 @@ from typing import Any, Callable, Optional
 import boto3
 import botocore.exceptions
 
-import infra_profiles
-import terraform_demand
+from deployment import infra_profiles
+from aws import terraform_demand
 
 logger = logging.getLogger(__name__)
 

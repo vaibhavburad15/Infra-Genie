@@ -8,8 +8,8 @@ from rq import Queue
 from rq.worker import SimpleWorker, Worker
 from rq.timeouts import BaseDeathPenalty
 
-from config import settings
-from tasks import get_redis_conn
+from core.config import settings
+from jobs.tasks import get_redis_conn
 
 # ──────────────────────────────────────────────
 # Config
@@ -192,7 +192,7 @@ def ensure_ansible_image():
     """Build the Ansible runner image at startup (if missing) so the first
     playbook run does not wait for it. A failure is reported but does not
     stop the worker: only server (EC2) deployments need the image."""
-    from ansible_engine import IMAGE, AnsibleError, ensure_image
+    from deployment.ansible_engine import IMAGE, AnsibleError, ensure_image
     try:
         print(f"[worker] Checking Ansible runner image '{IMAGE}' (built on first start)...")
         ensure_image()

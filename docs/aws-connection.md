@@ -456,7 +456,7 @@ ec2:DescribeIamInstanceProfileAssociations, ec2:AssociateIamInstanceProfile   (E
 
 Readiness checks whether a specific deployment can actually be created in the account.
 What is checked comes from that deployment's **Terraform**: the vetted template or whatever
-services the LLM generator chose. `backend/terraform_demand.py` reads the Terraform (newest
+services the LLM generator chose. `backend/aws/terraform_demand.py` reads the Terraform (newest
 deployment plan, else the project analysis) and derives:
 
 - **Every AWS service used.** Each is checked against the region's service list (SSM
@@ -475,7 +475,7 @@ deployment plan, else the project analysis) and derives:
   roles (ECS; OpenSearch in a VPC) and the default VPC when the Terraform reads it.
 
 With no project chosen, a baseline for the Basic / Scalable profile is checked.
-`backend/aws_readiness.py` fetches the facts (cached per account, merged across projects)
+`backend/aws/readiness.py` fetches the facts (cached per account, merged across projects)
 and evaluates them. Each discovery scan checks every project in the workspace.
 
 | Problem | Fix Infra Genie offers |
@@ -512,12 +512,12 @@ so they are tracked by re-running the CloudFront check until it passes.
 ## 10b. Continuous Deployment (GitHub Actions)
 
 Infra Genie does the first deployment itself. After it succeeds, the CI/CD agent
-(`backend/cicd_service.py`) generates a GitHub Actions workflow so every later push
+(`backend/cicd/service.py`) generates a GitHub Actions workflow so every later push
 redeploys without Infra Genie:
 
 - **Built from what was deployed, not guessed.** The deploy adapter records how each
   component was released (Dockerfile and build context, site folder and build-time API
-  URL, server settings). `backend/cicd_pipeline.py` turns that into jobs with the real
+  URL, server settings). `backend/cicd/pipeline.py` turns that into jobs with the real
   ECR repository, ECS cluster/service, S3 bucket, CloudFront distribution and instance.
   Components without a template (for example Lambda or EKS chosen by the LLM) get deploy
   steps written by the LLM. Those steps are validated (allowed actions only, no secrets)

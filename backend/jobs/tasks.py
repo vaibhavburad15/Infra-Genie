@@ -46,9 +46,9 @@ try:  # pragma: no cover
 except ImportError:  # pragma: no cover
     _GIT_AVAILABLE = False
 
-from config import settings
-from llm import check_llm_health, LLMUnavailableError
-from static_analysis import analyze_repo_static
+from core.config import settings
+from core.llm import check_llm_health, LLMUnavailableError
+from analysis.static_analysis import analyze_repo_static
 
 sync_engine = create_engine(settings.database_url)
 _SessionMaker = sessionmaker(bind=sync_engine)
@@ -118,7 +118,7 @@ def persist_audit(db: Session, project, action: str, target_type: str,
                   target_id: str, *, metadata: Optional[dict[str, Any]] = None) -> None:
     """Best-effort audit log row. Failure here must never abort the run."""
     try:
-        from models import AuditLog
+        from core.models import AuditLog
         db.add(AuditLog(
             org_id=getattr(project, "org_id", None),
             actor_id=getattr(project, "owner_id", None),
@@ -246,7 +246,7 @@ AGENT_ID_BY_LOG_NAME = {
 
 def _record_agent_run(db, owner_id, agent_name: str, level: str) -> None:
     """Increment run/success counters for an agent in the agent_configs table."""
-    from models import AgentConfig
+    from core.models import AgentConfig
 
     agent_id = AGENT_ID_BY_LOG_NAME.get(agent_name)
     if not agent_id:
@@ -280,7 +280,7 @@ def _record_agent_run(db, owner_id, agent_name: str, level: str) -> None:
 # ── Main task: analyze project ────────────────────────────────────────────────
 
 def task_analyze_project(project_id: str) -> None:
-    from models import Project, ProjectStatus
+    from core.models import Project, ProjectStatus
 
     db = _get_sync_session()
     r = get_redis_conn()
@@ -398,9 +398,9 @@ def task_analyze_project(project_id: str) -> None:
             return
 
         # ── 4. Specialist agents (with live LLM token streaming) ─────────────
-        from agents import run_orchestrator_with_progress
+        from analysis.agents import run_orchestrator_with_progress
 
-        from infra_profiles import LABELS as PROFILE_LABELS, normalize as normalize_profile
+        from deployment.infra_profiles import LABELS as PROFILE_LABELS, normalize as normalize_profile
         log(LOG_KIND_INFO, "InfraGenie",
             "Infrastructure profile: " +
             PROFILE_LABELS[normalize_profile(project.infra_profile)])
@@ -526,15 +526,15 @@ def task_run_deployment(deployment_id: str) -> None:
     import logging as _log_mod
     _log = _log_mod.getLogger(__name__)
 
-    from models import (
+    from core.models import (
         AuditLog, CloudAccount, CloudAccountStatus, Deployment, DeploymentStatus,
         Project, ProjectStatus,
     )
-    from deployment_planner import (
+    from deployment.planner import (
         TerraformError, assume_role_environment, deployment_workspace,
         run_terraform_plan, apply_plan,
     )
-    from deployment_adapter import (
+    from deployment.adapter import (
         discard_image_prebuild, run_application_deployment, run_verification,
         start_artifact_prebuild,
     )
@@ -819,7 +819,7 @@ def task_run_deployment(deployment_id: str) -> None:
         # The first successful deploy produces the CI/CD pipeline: the workflow
         # is built from what was actually deployed (cicd_service).
         try:
-            from cicd_service import queue_generation
+            from cicd.service import queue_generation
             queue_generation(deployment_id)
         except Exception as cicd_exc:  # never fail a finished deployment
             _log.warning("[DEPLOYMENT] cicd_generation_not_queued | %s", cicd_exc)
@@ -883,7 +883,7 @@ def _record_failure(deployment: Any, error: Any, stage: str,
                     env: Optional[dict] = None) -> None:
     """Store structured failure details (actual error + one-click fixes) and a
     plain-text error_message for older clients. Never raises."""
-    from deployment_errors import classify_failure, summary_message
+    from deployment.errors import classify_failure, summary_message
     try:
         failure = classify_failure(
             error,
@@ -965,10 +965,10 @@ def task_plan_deployment(deployment_id: str) -> None:
     via POST /api/deployments/{id}/approve.
     """
     import logging as _logging
-    from models import (
+    from core.models import (
         CloudAccount, CloudAccountStatus, Deployment, DeploymentStatus, Project,
     )
-    from deployment_planner import (
+    from deployment.planner import (
         TerraformError, assume_role_environment, build_terraform_generation_context,
         generate_terraform_artifacts, generate_workspace, reusable_terraform,
         run_terraform_plan,
@@ -1018,7 +1018,7 @@ def task_plan_deployment(deployment_id: str) -> None:
             )
 
         # ── Derive and validate deployment strategy ───────────────────────────
-        from deployment_strategy import select_strategy, assert_strategy_deployable
+        from deployment.strategy import select_strategy, assert_strategy_deployable
         static_analysis = project.detailed_analysis or {}
         strategy = select_strategy(
             deployment_id=str(deployment.id),
@@ -1101,8 +1101,8 @@ def task_plan_deployment(deployment_id: str) -> None:
         # filled in after apply) and give Terraform the SSH key + worker IP.
         terraform_main = workspace / "terraform" / "main.tf"
         if terraform_main.exists() and 'variable "ssh_public_key"' in terraform_main.read_text(encoding="utf-8"):
-            from ansible_engine import prepare_workspace
-            from deployment_adapter import _project_source_dir
+            from deployment.ansible_engine import prepare_workspace
+            from deployment.adapter import _project_source_dir
             source = str(project.file_path or project.github_url or "")
             ec2_health = next(
                 (c.health_check.path for c in strategy.components
@@ -1295,8 +1295,8 @@ def task_replan_deployment(deployment_id: str) -> None:
     import logging as _log_mod
     _log = _log_mod.getLogger(__name__)
 
-    from models import CloudAccount, Deployment, DeploymentStatus
-    from deployment_planner import (
+    from core.models import CloudAccount, Deployment, DeploymentStatus
+    from deployment.planner import (
         TerraformError, assume_role_environment, deployment_workspace, run_terraform_plan,
     )
 
@@ -1357,7 +1357,7 @@ def task_replan_deployment(deployment_id: str) -> None:
 def create_ansible_run(deployment_id: str, playbook: str, *, org_id: Any = None,
                        user_id: Any = None, trigger: str = "manual") -> str:
     """Insert a queued AnsibleRun row and return its id."""
-    from models import AnsibleRun
+    from core.models import AnsibleRun
 
     db = _get_sync_session()
     try:
@@ -1374,9 +1374,9 @@ def execute_ansible_run(run_id: str) -> int:
     """Run one AnsibleRun to completion, streaming its output into the row so
     the Ansible page can show it live. Returns the playbook exit code."""
     import time as _time
-    from models import AnsibleRun
-    from ansible_engine import AnsibleError, parse_recap, run_playbook
-    from deployment_planner import deployment_workspace
+    from core.models import AnsibleRun
+    from deployment.ansible_engine import AnsibleError, parse_recap, run_playbook
+    from deployment.planner import deployment_workspace
 
     db = _get_sync_session()
     try:

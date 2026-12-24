@@ -13,7 +13,7 @@ from jose import JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models import (
+from core.models import (
     get_db,
     User,
     CloudAccountConnect,
@@ -22,8 +22,8 @@ from models import (
     CloudAccountConnectResponse,
     CloudAccountStatus,
 )
-from aws_connection import AWSConnectionError, aws_connection_service
-from config import settings
+from aws.connection import AWSConnectionError, aws_connection_service
+from core.config import settings
 
 logger = logging.getLogger(__name__)
 

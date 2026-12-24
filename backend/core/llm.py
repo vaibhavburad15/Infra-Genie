@@ -6,7 +6,7 @@ import threading
 import weakref
 from typing import AsyncIterator, Callable, Optional
 
-from config import settings
+from core.config import settings
 
 
 class LLMUnavailableError(Exception):

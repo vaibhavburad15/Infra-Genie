@@ -30,12 +30,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import aws_readiness as readiness
-import infra_profiles
-import terraform_demand
-from aws_connection import AWSConnectionError, aws_connection_service
-from discovery_routes import _require_user
-from models import (
+from aws import readiness as readiness
+from deployment import infra_profiles
+from aws import terraform_demand
+from aws.connection import AWSConnectionError, aws_connection_service
+from api.discovery import _require_user
+from core.models import (
     AsyncSessionLocal, AWSServiceRequest, CloudAccount, CloudAccountStatus, Deployment, Project, User, get_db,
     serialize_utc_datetime,
 )

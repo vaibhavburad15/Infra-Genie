@@ -26,7 +26,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from pydantic import BaseModel, EmailStr, field_serializer, field_validator
 import enum
 
-from config import settings
+from core.config import settings
 
 
 def serialize_utc_datetime(v: Optional[datetime]) -> Optional[str]:

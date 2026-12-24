@@ -8,8 +8,8 @@ import operator
 from langgraph.graph import StateGraph, END
 from langgraph.graph.graph import CompiledGraph
 
-from llm import chat_stream, LLMUnavailableError
-from infra_profiles import LABELS as PROFILE_LABELS, llm_guidance, normalize as normalize_profile
+from core.llm import chat_stream, LLMUnavailableError
+from deployment.infra_profiles import LABELS as PROFILE_LABELS, llm_guidance, normalize as normalize_profile
 
 
 # ── Agent State ───────────────────────────────────────────────────────────────
@@ -641,8 +641,8 @@ async def generate_terraform(state: AgentState) -> dict:
     Vetted templates cover the standard shapes instantly; anything else goes
     to the Terraform agent with validation feedback.
     """
-    from deployment_planner import build_portable_terraform_context, generate_terraform_artifacts
-    from deployment_strategy import select_strategy as select_deployment_strategy
+    from deployment.planner import build_portable_terraform_context, generate_terraform_artifacts
+    from deployment.strategy import select_strategy as select_deployment_strategy
 
     final = dict(state.get("final_artifacts") or {})
     profile = normalize_profile(state.get("infra_profile"))

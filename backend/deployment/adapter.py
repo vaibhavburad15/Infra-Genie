@@ -210,7 +210,7 @@ def _deploy_ec2(
     a recorded AnsibleRun (visible on the Ansible page). Workspaces without an
     Ansible project (legacy / LLM-generated EC2) only record the endpoint.
     """
-    from ansible_engine import has_ansible, parse_recap, write_inventory, write_secrets
+    from deployment.ansible_engine import has_ansible, parse_recap, write_inventory, write_secrets
 
     logger.info("[ADAPTER] ec2_deploy | deployment_id=%s", deployment.id)
     outputs = deployment.deployment_outputs or {}
@@ -223,8 +223,8 @@ def _deploy_ec2(
     if has_ansible(workspace):
         if not instance_ip:
             raise RuntimeError("Terraform outputs have no instance_public_ip, so Ansible has no server to configure.")
-        from models import AnsibleRun
-        from tasks import _get_sync_session, create_ansible_run, execute_ansible_run
+        from core.models import AnsibleRun
+        from jobs.tasks import _get_sync_session, create_ansible_run, execute_ansible_run
 
         write_inventory(workspace, str(instance_ip))
         write_secrets(workspace, _server_app_env(workspace, outputs))
@@ -282,7 +282,7 @@ def _server_app_env(workspace: Path, outputs: Dict[str, Any]) -> Dict[str, str]:
     """App environment for a server deployment: connection strings built from
     the RDS / DocumentDB endpoints and the credentials the platform put in
     terraform.tfvars."""
-    from terraform_templates import MONGO_ENV_NAMES, MONGO_URI_OPTIONS
+    from deployment.terraform_templates import MONGO_ENV_NAMES, MONGO_URI_OPTIONS
 
     if not (outputs.get("db_endpoint") or outputs.get("mongodb_endpoint")):
         return {}
@@ -641,7 +641,7 @@ def _boto3_session(env: Dict[str, str], region: str):
 
 def _project_source_dir(source: str) -> Path:
     """Fresh copy of the project source (git URL re-cloned, zip re-extracted)."""
-    from tasks import clone_repo, _extract_zip
+    from jobs.tasks import clone_repo, _extract_zip
 
     if source.startswith(("http://", "https://", "git@", "ssh://")):
         return clone_repo(source)

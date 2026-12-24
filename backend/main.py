@@ -21,9 +21,9 @@ from sqlalchemy import select, delete
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 
-from config import settings
+from core.config import settings
 from pydantic import BaseModel
-from models import (
+from core.models import (
     init_db, get_db,
     User, Organization, Membership, Project, Deployment, CloudAccount,
     Report, AuditLog, AnsibleRun,
@@ -33,8 +33,8 @@ from models import (
     AuditLogOut,
     ProjectStatus, DeploymentStatus, CloudAccountStatus, OrgRole,
 )
-from tasks import get_queue, get_redis_conn, task_analyze_project, task_plan_deployment
-from zip_validation import ZipValidationError, validate_zip_stream
+from jobs.tasks import get_queue, get_redis_conn, task_analyze_project, task_plan_deployment
+from analysis.zip_validation import ZipValidationError, validate_zip_stream
 
 
 def _exit_gracefully(signum, frame):
@@ -85,7 +85,7 @@ EMAIL_OTP_STORE: dict[str, EmailOtpEntry] = {}
 async def startup():
     await init_db()
     # Re-check AWS requests (quota increases, support cases) filed for users.
-    from readiness_routes import track_open_requests_forever
+    from api.readiness import track_open_requests_forever
     app.state.aws_request_tracker = asyncio.create_task(track_open_requests_forever())
 
 
@@ -843,7 +843,7 @@ async def apply_deployment(
 
     # ── Validate strategy is still deployable ────────────────────────────────
     if deployment.strategy_json:
-        from deployment_strategy import DeploymentStrategy, assert_strategy_deployable
+        from deployment.strategy import DeploymentStrategy, assert_strategy_deployable
         try:
             strategy = DeploymentStrategy.from_db_json(deployment.strategy_json)
             assert_strategy_deployable(strategy)
@@ -856,7 +856,7 @@ async def apply_deployment(
 
     # ── Enqueue the background apply task ─────────────────────────────────────
     try:
-        from tasks import task_run_deployment
+        from jobs.tasks import task_run_deployment
         get_queue().enqueue(
             task_run_deployment,
             str(deployment.id),
@@ -912,13 +912,13 @@ async def resolve_deployment(
     arbitrary values into the Terraform workspace. Every resolution ends in a
     new plan that must be reviewed and approved before anything is applied.
     """
-    from deployment_errors import (
+    from deployment.errors import (
         RESOLVE_DB_USERNAME, RESOLVE_RDS_VERSION, RESOLVE_REPLAN, RESOLVE_RETRY_PLAN, RESOLVE_S3_WEBSITE,
     )
-    from deployment_planner import (
+    from deployment.planner import (
         TerraformError, deployment_workspace, set_db_engine_version, set_db_username,
     )
-    from tasks import task_replan_deployment
+    from jobs.tasks import task_replan_deployment
 
     org = await resolve_current_org(current_user, db)
     deployment = (await db.execute(select(Deployment).where(
@@ -1062,8 +1062,8 @@ async def list_ansible_deployments(
     db: AsyncSession = Depends(get_db),
 ):
     """Deployments whose servers are configured with Ansible."""
-    from ansible_engine import has_ansible
-    from deployment_planner import deployment_workspace
+    from deployment.ansible_engine import has_ansible
+    from deployment.planner import deployment_workspace
 
     org = await resolve_current_org(current_user, db)
     rows = (await db.execute(
@@ -1098,8 +1098,8 @@ async def get_deployment_ansible(
     db: AsyncSession = Depends(get_db),
 ):
     """Ansible files, built-in playbooks and run history for one deployment."""
-    from ansible_engine import BUILTIN_PLAYBOOKS, SSH_USER, has_ansible, list_files
-    from deployment_planner import deployment_workspace
+    from deployment.ansible_engine import BUILTIN_PLAYBOOKS, SSH_USER, has_ansible, list_files
+    from deployment.planner import deployment_workspace
 
     deployment = await _org_deployment(deployment_id, current_user, db)
     workspace = deployment_workspace(deployment.id)
@@ -1137,8 +1137,8 @@ async def get_deployment_ansible_file(
     db: AsyncSession = Depends(get_db),
 ):
     """Content of one Ansible file (secrets redacted, SSH key never served)."""
-    from ansible_engine import AnsibleError, read_file
-    from deployment_planner import deployment_workspace
+    from deployment.ansible_engine import AnsibleError, read_file
+    from deployment.planner import deployment_workspace
 
     deployment = await _org_deployment(deployment_id, current_user, db)
     try:
@@ -1155,9 +1155,9 @@ async def start_ansible_run(
     db: AsyncSession = Depends(get_db),
 ):
     """Queue one of the built-in playbooks against the deployment's servers."""
-    from ansible_engine import BUILTIN_PLAYBOOKS, has_ansible
-    from deployment_planner import deployment_workspace
-    from tasks import task_run_ansible
+    from deployment.ansible_engine import BUILTIN_PLAYBOOKS, has_ansible
+    from deployment.planner import deployment_workspace
+    from jobs.tasks import task_run_ansible
 
     deployment = await _org_deployment(deployment_id, current_user, db)
     await _require_deployment_admin(deployment, current_user, db)
@@ -1510,27 +1510,27 @@ async def health():
 # ── Agent registry & configuration API ───────────────────────────────────────
 # Imported at the bottom so agent_routes can define its own auth dependency
 # without a circular import on main.
-from agent_routes import router as agent_router
+from api.agents import router as agent_router
 app.include_router(agent_router)
 
 # ── AWS Cloud Account connectivity API ───────────────────────────────────────
 # Imported at the bottom for the same reason as agent_routes (circular-import
 # avoidance — cloud_routes uses require_user from this module via a lazy import).
-from cloud_routes import router as cloud_router
+from api.cloud import router as cloud_router
 app.include_router(cloud_router)
 
 # ── AWS Discovery API ─────────────────────────────────────────────────────────
 # Deterministic read-only AWS scanner — no LLM involved.
 # Discovers VPCs, subnets, EC2, EKS, RDS, S3, load balancers, IAM, ECR.
-from discovery_routes import router as discovery_router
+from api.discovery import router as discovery_router
 app.include_router(discovery_router)
 
 # ── AWS production readiness + requests filed with AWS ───────────────────────
 # Quotas / account restrictions a deployment needs, and the quota increases /
 # support cases Infra Genie files (after the user confirms) and tracks.
-from readiness_routes import router as readiness_router
+from api.readiness import router as readiness_router
 app.include_router(readiness_router)
 
 # ── CI/CD (GitHub Actions continuous deployment) ──────────────────────────────
-from cicd_routes import router as cicd_router
+from api.cicd import router as cicd_router
 app.include_router(cicd_router)

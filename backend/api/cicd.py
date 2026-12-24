@@ -27,12 +27,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import cicd_pipeline as cp
-import cicd_service as svc
-import secret_box
-from discovery_routes import _require_user
-from github_client import GitHubClient, GitHubError, parse_repo
-from models import (
+from cicd import pipeline as cp
+from cicd import service as svc
+from core import secret_box
+from api.discovery import _require_user
+from cicd.github_client import GitHubClient, GitHubError, parse_repo
+from core.models import (
     CIPipeline, Deployment, DeploymentStatus, GitHubConnection, Membership, Project, User, get_db,
     serialize_utc_datetime,
 )

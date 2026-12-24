@@ -11,7 +11,7 @@ import hashlib
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from config import settings
+from core.config import settings
 
 
 def _fernet() -> Fernet:

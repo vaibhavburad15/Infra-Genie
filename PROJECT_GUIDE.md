@@ -120,9 +120,9 @@ When you create a project, the worker runs this step by step:
 
 **Step 1: Get the code.** It unzips your upload, or clones your GitHub repo.
 
-**Step 2: Static analysis (no AI).** A normal program ([backend/static_analysis.py](backend/static_analysis.py)) scans the files to find facts: which languages, frameworks, versions, ports, and databases you use. Because it doesn't need the AI, these results appear even if the AI server is down. The AI is given these real facts so it builds on them instead of guessing.
+**Step 2: Static analysis (no AI).** A normal program ([backend/analysis/static_analysis.py](backend/analysis/static_analysis.py)) scans the files to find facts: which languages, frameworks, versions, ports, and databases you use. Because it doesn't need the AI, these results appear even if the AI server is down. The AI is given these real facts so it builds on them instead of guessing.
 
-**Step 3: The AI pipeline** ([backend/agents.py](backend/agents.py)). LangGraph runs the agents in this order:
+**Step 3: The AI pipeline** ([backend/analysis/agents.py](backend/analysis/agents.py)). LangGraph runs the agents in this order:
 
 ```text
 Analyze project ──► Discover apps ──► Pick deployment strategy ──► Run specialist agents ──► Combine results
@@ -149,7 +149,7 @@ The first seven run **in parallel** to save time. If some agents fail, the rest 
 
 ### Choosing *where* to deploy
 
-[backend/deployment_strategy.py](backend/deployment_strategy.py) looks at your app and picks the right AWS service:
+[backend/deployment/strategy.py](backend/deployment/strategy.py) looks at your app and picks the right AWS service:
 
 | Your app looks like…              | InfraGenie picks                   | Status   |
 | --------------------------------- | ---------------------------------- | -------- |
@@ -177,18 +177,18 @@ Apps deployed to EC2 (no Dockerfile) stay on one server in both profiles. Add a 
 
 The Terraform agent writes the Terraform during **project analysis**. Instead of real names and a region, the files use two variables: `name_prefix` and `aws_region`. When you create a deployment, InfraGenie **reuses those files** and fills in the two values in `terraform.tfvars`. It writes new Terraform only if something it depends on has changed, such as the profile, the detected services, the hosting mode, or production backups on the basic profile. It also writes new Terraform if the account has no default VPC, or if a plan using the reused files failed.
 
-Common app shapes use ready-made templates ([backend/terraform_templates.py](backend/terraform_templates.py)), which are instant. Other shapes are written by the AI, and each attempt is validated before it is used.
+Common app shapes use ready-made templates ([backend/deployment/terraform_templates.py](backend/deployment/terraform_templates.py)), which are instant. Other shapes are written by the AI, and each attempt is validated before it is used.
 
 ### The safety steps
 
 Creating cloud resources costs real money and can break things, so InfraGenie is careful:
 
-1. **Generate and check Terraform.** The AI-written Terraform is cleaned up and validated ([backend/deployment_planner.py](backend/deployment_planner.py)). For example, it checks for broken syntax or stray non-Terraform text, and confirms the security rules open the ports the app needs.
+1. **Generate and check Terraform.** The AI-written Terraform is cleaned up and validated ([backend/deployment/planner.py](backend/deployment/planner.py)). For example, it checks for broken syntax or stray non-Terraform text, and confirms the security rules open the ports the app needs.
 2. **Plan only.** It runs `terraform init`, `validate`, and `plan`. Nothing is created yet.
 3. **Human approval.** You must review and approve.
 4. **Re-check before applying.** Right before applying, it makes a fresh plan and compares it to the one you approved. If they differ, you approve again.
-5. **Apply, deploy, verify.** Terraform creates resources, the app is deployed ([backend/deployment_adapter.py](backend/deployment_adapter.py)), and health checks confirm it's working.
-6. **Friendly errors.** If something fails, [backend/deployment_errors.py](backend/deployment_errors.py) turns cryptic AWS/Terraform errors into a plain explanation plus a suggested fix.
+5. **Apply, deploy, verify.** Terraform creates resources, the app is deployed ([backend/deployment/adapter.py](backend/deployment/adapter.py)), and health checks confirm it's working.
+6. **Friendly errors.** If something fails, [backend/deployment/errors.py](backend/deployment/errors.py) turns cryptic AWS/Terraform errors into a plain explanation plus a suggested fix.
 
 ### Deployment stages
 
@@ -203,7 +203,7 @@ If a step fails, the status says *which* step failed (for example `plan_failed`,
 
 ### Connecting AWS safely
 
-InfraGenie **never asks for your AWS password or access keys**. Instead ([backend/aws_connection.py](backend/aws_connection.py)):
+InfraGenie **never asks for your AWS password or access keys**. Instead ([backend/aws/connection.py](backend/aws/connection.py)):
 
 - You run a CloudFormation template in your AWS account. It creates a role called `InfraGenieExecutionRole`.
 - That role trusts only InfraGenie's AWS account, and only with a secret "External ID" unique to you.
@@ -217,26 +217,40 @@ More detail: [docs/aws-connection.md](docs/aws-connection.md) and [docs/aws-conn
 
 ### Backend (`backend/`)
 
-| File | What it does |
-| ---- | ------------ |
-| [main.py](backend/main.py) | The main API: login, organizations, projects, deployments, Ansible endpoints. |
-| [models.py](backend/models.py) | Database tables (User, Project, Deployment, CloudAccount…) and request/response shapes. |
-| [config.py](backend/config.py) | Reads settings from the `.env` file. |
-| [tasks.py](backend/tasks.py) | Background jobs: analyze a project, plan a deployment, run a deployment, run Ansible. |
-| [worker.py](backend/worker.py) | Starts the background worker (and makes sure Redis is running). |
-| [llm.py](backend/llm.py) | Talks to the AI model (with timeouts and a limit on parallel calls). |
-| [agents.py](backend/agents.py) | The AI agents and the LangGraph pipeline. |
-| [static_analysis.py](backend/static_analysis.py) | Non-AI code scanner that detects languages, frameworks, and so on. |
-| [deployment_strategy.py](backend/deployment_strategy.py) | Decides which AWS service to use. |
-| [deployment_planner.py](backend/deployment_planner.py) | Builds, validates, plans, and applies Terraform. |
-| [terraform_templates.py](backend/terraform_templates.py) | Ready-made Terraform building blocks. |
-| [deployment_adapter.py](backend/deployment_adapter.py) | Deploys the app after infrastructure exists, then health-checks it. |
-| [ansible_engine.py](backend/ansible_engine.py) | Sets up EC2 servers using Ansible (runs inside a Docker container). |
-| [deployment_errors.py](backend/deployment_errors.py) | Turns errors into plain-English messages with suggested fixes. |
-| [aws_connection.py](backend/aws_connection.py), [cloud_routes.py](backend/cloud_routes.py) | Connecting AWS accounts safely. |
-| [aws_discovery.py](backend/aws_discovery.py), [discovery_routes.py](backend/discovery_routes.py) | Scanning what already exists in an AWS account. |
-| [agent_routes.py](backend/agent_routes.py) | Turning individual AI agents on or off. |
-| [zip_validation.py](backend/zip_validation.py) | Checks uploaded ZIP files are safe and valid. |
+`main.py` (the API app, started with `uvicorn main:app`) and `worker.py` (the background
+worker) stay at the top. Everything else is grouped by area:
+
+| Folder | File | What it does |
+| ------ | ---- | ------------ |
+| | [main.py](backend/main.py) | The main API: login, organizations, projects, deployments, Ansible endpoints. Includes the routers in `api/`. |
+| | [worker.py](backend/worker.py) | Starts the background worker (and makes sure Redis is running). |
+| `core/` | [config.py](backend/core/config.py) | Reads settings from the `.env` file. |
+| | [models.py](backend/core/models.py) | Database tables (User, Project, Deployment, CloudAccount…) and request/response shapes. |
+| | [llm.py](backend/core/llm.py) | Talks to the AI model (with timeouts and a limit on parallel calls). |
+| | [secret_box.py](backend/core/secret_box.py) | Encrypts secrets stored in the database (GitHub tokens). |
+| `api/` | [cloud.py](backend/api/cloud.py) | Connecting AWS accounts safely. |
+| | [discovery.py](backend/api/discovery.py) | Scanning what already exists in an AWS account. |
+| | [readiness.py](backend/api/readiness.py) | Production readiness checks and the AWS requests Infra Genie files. |
+| | [cicd.py](backend/api/cicd.py) | Continuous deployment: GitHub connection, pipelines, workflow runs. |
+| | [agents.py](backend/api/agents.py) | Turning individual AI agents on or off. |
+| `aws/` | [connection.py](backend/aws/connection.py) | Assumes the customer's IAM role (STS). |
+| | [discovery.py](backend/aws/discovery.py) | Lists existing AWS resources. |
+| | [readiness.py](backend/aws/readiness.py) | Quotas, account restrictions, and filing/tracking fixes with AWS. |
+| | [terraform_demand.py](backend/aws/terraform_demand.py) | Works out what a deployment's Terraform needs from the account. |
+| `deployment/` | [strategy.py](backend/deployment/strategy.py) | Decides which AWS service to use. |
+| | [planner.py](backend/deployment/planner.py) | Builds, validates, plans, and applies Terraform. |
+| | [terraform_templates.py](backend/deployment/terraform_templates.py) | Ready-made Terraform building blocks. |
+| | [infra_profiles.py](backend/deployment/infra_profiles.py) | The basic / scalable infrastructure profiles. |
+| | [adapter.py](backend/deployment/adapter.py) | Deploys the app after infrastructure exists, then health-checks it. |
+| | [ansible_engine.py](backend/deployment/ansible_engine.py), `ansible/` | Sets up EC2 servers using Ansible (runs inside a Docker container). |
+| | [errors.py](backend/deployment/errors.py) | Turns errors into plain-English messages with suggested fixes. |
+| `analysis/` | [agents.py](backend/analysis/agents.py) | The AI agents and the LangGraph pipeline. |
+| | [static_analysis.py](backend/analysis/static_analysis.py) | Non-AI code scanner that detects languages, frameworks, and so on. |
+| | [zip_validation.py](backend/analysis/zip_validation.py) | Checks uploaded ZIP files are safe and valid. |
+| `cicd/` | [pipeline.py](backend/cicd/pipeline.py) | Renders the GitHub Actions workflow and the GitHub OIDC role Terraform. |
+| | [service.py](backend/cicd/service.py) | Generates pipelines, creates the role, opens the pull request, reads runs. |
+| | [github_client.py](backend/cicd/github_client.py) | Small GitHub REST client. |
+| `jobs/` | [tasks.py](backend/jobs/tasks.py) | Background jobs: analyze a project, plan a deployment, run a deployment, run Ansible. |
 
 ### Frontend (`frontend/src/`)
 

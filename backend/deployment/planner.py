@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from config import settings
+from core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -1105,8 +1105,8 @@ async def generate_terraform_artifacts(
     generate_once=None,
 ) -> dict[str, Any]:
     """Run the Terraform agent with validation feedback, stopping after 3 tries."""
-    from agents import terraform_agent
-    from llm import LLMUnavailableError
+    from analysis.agents import terraform_agent
+    from core.llm import LLMUnavailableError
 
     agent = generate_once or terraform_agent
 
@@ -1114,7 +1114,7 @@ async def generate_terraform_artifacts(
     # The LLM generator remains the path for everything else, and the
     # fallback if a template ever fails validation.
     if generate_once is None:
-        from terraform_templates import render
+        from deployment.terraform_templates import render
         templated = render(context)
         if templated:
             try:
@@ -1507,7 +1507,7 @@ def reusable_terraform(artifact: Any, context: dict[str, Any]) -> tuple[dict[str
         return None, "deployment requirements changed since analysis"
     files = artifact.get("files") or {}
     if any('data "aws_vpc" "default"' in source for source in files.values() if isinstance(source, str)):
-        from terraform_templates import has_default_vpc
+        from deployment.terraform_templates import has_default_vpc
         if not has_default_vpc(context):
             return None, "the account has no default VPC"
     region = str((context.get("deployment") or {}).get("region") or "")
@@ -1541,7 +1541,7 @@ def build_terraform_generation_context(
     trust policies and other credential-adjacent discovery details are never
     sent to the model.
     """
-    from infra_profiles import normalize
+    from deployment.infra_profiles import normalize
 
     discovery = account.discovery_result or {}
     source_summary = project.detailed_analysis or artifacts.get("detailed_analysis") or {}
@@ -1773,7 +1773,7 @@ def assume_role_environment(cloud_account: Any) -> dict[str, str]:
         "[DEPLOYMENT] assume_role | account_id=%s | region=%s",
         cloud_account.account_id, cloud_account.region,
     )
-    from aws_connection import AWSSTSService
+    from aws.connection import AWSSTSService
 
     sts = AWSSTSService()
     try:

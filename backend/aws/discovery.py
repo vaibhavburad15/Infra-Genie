@@ -11,8 +11,8 @@ import botocore.exceptions
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, text
 
-from aws_connection import AWSConnectionError, aws_connection_service
-from models import CloudAccount, CloudAccountStatus
+from aws.connection import AWSConnectionError, aws_connection_service
+from core.models import CloudAccount, CloudAccountStatus
 
 logger = logging.getLogger(__name__)
 

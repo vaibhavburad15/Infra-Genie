@@ -8,8 +8,8 @@ from jose import JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import settings
-from models import AgentConfig, AgentConfigUpdate, User, get_db
+from core.config import settings
+from core.models import AgentConfig, AgentConfigUpdate, User, get_db
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
