@@ -500,6 +500,82 @@ class AWSServiceRequest(Base):
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class GitHubConnection(Base):
+    """A user's GitHub access token (fine-grained or classic PAT), used to open
+    the CI/CD pull request and read workflow runs. Stored encrypted
+    (secret_box); only `token_hint` (last 4 characters) is ever returned."""
+    __tablename__ = "github_connections"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, unique=True, index=True
+    )
+    login: Mapped[str] = mapped_column(String(100), nullable=False)
+    token_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    token_hint: Mapped[str] = mapped_column(String(8), nullable=False)
+    scopes: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CIPipeline(Base):
+    """
+    The continuous-deployment pipeline for a deployment, generated after the
+    deployment first succeeds (cicd_service):
+
+      facts         what the deploy actually did (image build, site build,
+                    server settings), the repository's tests and existing CI.
+                    The workflow and the OIDC Terraform are rendered from it.
+      role          the GitHub OIDC role Terraform created in the user's AWS
+                    account (status, ARN, the repo/branch it trusts).
+      pull request  the PR that adds the workflow to the user's repository.
+
+    `status`: generating | generated | setting_up | role_ready | pr_open |
+              active (PR merged) | failed
+    """
+    __tablename__ = "ci_pipelines"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False, index=True)
+    deployment_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("deployments.id"), nullable=False, unique=True, index=True
+    )
+    cloud_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cloud_accounts.id"), nullable=True
+    )
+    org_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="github_actions")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="generating")
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    repo_full_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    branch: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    workflow_path: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+
+    facts: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    workflow_yaml: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    extra_files: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    warnings: Mapped[Optional[List[Any]]] = mapped_column(JSON, nullable=True)
+
+    role_status: Mapped[str] = mapped_column(String(32), nullable=False, default="not_created")
+    role_arn: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    role_subject: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    role_terraform: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    role_details: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+
+    pr_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    pr_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    pr_state: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    pr_branch: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    pr_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    events: Mapped[Optional[List[dict[str, Any]]]] = mapped_column(JSON, nullable=True, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class AgentConfig(Base):
     """Per-user enable/disable state + run stats for a pipeline agent."""
 

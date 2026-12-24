@@ -1350,3 +1350,158 @@ export async function closeAWSRequest(requestId: string, resolved: boolean): Pro
     `/api/cloud/aws/requests/${encodeURIComponent(requestId)}/close`, jsonPost({ resolved }),
   );
 }
+
+// ── CI/CD (GitHub Actions continuous deployment) ──────────────────────────
+
+export interface GitHubConnectionInfo {
+  connected: boolean;
+  login?: string;
+  token_hint?: string;
+  scopes?: string | null;
+  connected_at?: string | null;
+}
+
+export type CIPipelineStatus =
+  | 'generating' | 'generated' | 'setting_up' | 'role_ready' | 'pr_open' | 'active' | 'failed';
+
+export interface CIWarning { level: 'info' | 'warning'; message: string }
+
+export interface CITarget {
+  component: string;
+  kind: string;
+  details: Record<string, string | null>;
+  llm: boolean;
+  deployable: boolean;
+  error?: string | null;
+}
+
+export interface CIEvent { at: string; kind: string; message: string; url?: string }
+
+export interface CIPipeline {
+  id: string;
+  project_id: string;
+  project_name: string | null;
+  source_type: string | null;
+  deployment_id: string;
+  status: CIPipelineStatus;
+  error: string | null;
+  repo: string | null;
+  branch: string | null;
+  workflow_path: string | null;
+  workflow_yaml: string | null;
+  extra_files: Record<string, string>;
+  warnings: CIWarning[];
+  targets: CITarget[];
+  tests: { runtime: string; dir: string; command: string }[];
+  existing_workflows: { path: string; name: string; deploys_to_aws: boolean }[];
+  chained_to: string | null;
+  repo_can_push: boolean | null;
+  role: {
+    status: string;
+    arn: string | null;
+    subject: string | null;
+    stale: boolean;
+    permissions: string[];
+    terraform: string | null;
+    ssm: { instance_id: string; status: string; message?: string }[] | null;
+    name: string | null;
+  };
+  pr: { url: string; number: number; state: string; branch: string } | null;
+  events: CIEvent[];
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface DeploymentCI {
+  deployment_status: string | null;
+  eligible: boolean;
+  needs_generation: boolean;
+  reason: string | null;
+  suggested_repo: string | null;
+  source_type: string | null;
+  github: { connected: boolean; login: string | null };
+  pipeline: CIPipeline | null;
+}
+
+export interface CIRun {
+  id: number;
+  run_number: number;
+  status: string;
+  conclusion: string | null;
+  event: string;
+  branch: string;
+  sha: string;
+  commit_message: string;
+  author: string | null;
+  started_at: string | null;
+  updated_at: string | null;
+  url: string;
+  duration_seconds: number | null;
+  failed_jobs?: { job: string; step: string | null; url: string }[];
+  // present on /api/cicd/runs
+  pipeline_id?: string;
+  project_name?: string | null;
+  deployment_id?: string;
+  repo?: string;
+}
+
+const jsonBody = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+export async function getGitHubConnection(): Promise<GitHubConnectionInfo> {
+  return request<GitHubConnectionInfo>('/api/cicd/github');
+}
+
+export async function connectGitHub(token: string): Promise<GitHubConnectionInfo> {
+  return request<GitHubConnectionInfo>('/api/cicd/github', jsonBody('PUT', { token }));
+}
+
+export async function disconnectGitHub(): Promise<GitHubConnectionInfo> {
+  return request<GitHubConnectionInfo>('/api/cicd/github', { method: 'DELETE' });
+}
+
+export async function listCIPipelines(projectId?: string): Promise<CIPipeline[]> {
+  const q = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+  return request<CIPipeline[]>(`/api/cicd/pipelines${q}`);
+}
+
+export async function getDeploymentCI(deploymentId: string): Promise<DeploymentCI> {
+  return request<DeploymentCI>(`/api/cicd/deployments/${encodeURIComponent(deploymentId)}`);
+}
+
+export async function generateCIPipeline(
+  deploymentId: string, body: { repo?: string; branch?: string } = {},
+): Promise<{ queued: boolean }> {
+  return request(`/api/cicd/deployments/${encodeURIComponent(deploymentId)}/generate`, jsonBody('POST', body));
+}
+
+export async function setupCIPipeline(
+  pipelineId: string, body: { create_role: boolean; open_pr: boolean },
+): Promise<{ queued: boolean }> {
+  return request(`/api/cicd/pipelines/${encodeURIComponent(pipelineId)}/setup`, jsonBody('POST', body));
+}
+
+export async function listCIPipelineRuns(pipelineId: string): Promise<{ runs: CIRun[]; error: string | null }> {
+  return request(`/api/cicd/pipelines/${encodeURIComponent(pipelineId)}/runs`);
+}
+
+export async function listRecentCIRuns(limit = 20): Promise<CIRun[]> {
+  return request<CIRun[]>(`/api/cicd/runs?limit=${limit}`);
+}
+
+/** Download the workflow files as a zip (uploaded projects open the PR themselves). */
+export async function downloadCIPipeline(pipelineId: string, filename: string): Promise<void> {
+  const res = await fetch(`${BASE_URL}/api/cicd/pipelines/${encodeURIComponent(pipelineId)}/download`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new ApiError(`Download failed (${res.status})`, res.status);
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}

@@ -37,6 +37,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { getDeploymentResults, timeAgo, type DeploymentResults } from '@/api';
+import ContinuousDeploymentPanel from '@/components/ContinuousDeployment';
 
 // ── Props ─────────────────────────────────────────────────────────────────────
 
@@ -453,6 +454,9 @@ export default function DeploymentResultsPage({
         </div>
       )}
 
+      {/* ── Continuous deployment (GitHub Actions) ── */}
+      {results.status === 'deployed' && <ContinuousDeploymentPanel deploymentId={deploymentId} />}
+
       {/* ── Next steps ── */}
       {results.status === 'deployed' && (
         <div className="card px-5 py-4">
@@ -464,6 +468,10 @@ export default function DeploymentResultsPage({
                 Visit your application at the endpoint above.
               </li>
             )}
+            <li className="flex items-center gap-2">
+              <CheckCircle2 size={13} className="text-emerald-500 flex-shrink-0" />
+              Set up continuous deployment above so every push redeploys automatically.
+            </li>
             <li className="flex items-center gap-2">
               <CheckCircle2 size={13} className="text-emerald-500 flex-shrink-0" />
               Review deployed resources in the AWS console.

@@ -714,6 +714,9 @@ def task_run_deployment(deployment_id: str) -> None:
             existing_outputs = dict(deployment.deployment_outputs or {})
             existing_outputs.update(app_result.get("outputs", {}))
             deployment.deployment_outputs = existing_outputs
+            # How each component was built/released; the CI/CD workflow repeats it.
+            deployment.artifacts = {**(deployment.artifacts or {}),
+                                    "ci_build": app_result.get("ci") or []}
             deployment.updated_at = datetime.utcnow()
             db.commit()
         except Exception as app_exc:
@@ -812,6 +815,14 @@ def task_run_deployment(deployment_id: str) -> None:
             "[DEPLOYMENT] apply_success | deployment_id=%s | duration=%s",
             deployment_id, deployment.duration_seconds,
         )
+
+        # The first successful deploy produces the CI/CD pipeline: the workflow
+        # is built from what was actually deployed (cicd_service).
+        try:
+            from cicd_service import queue_generation
+            queue_generation(deployment_id)
+        except Exception as cicd_exc:  # never fail a finished deployment
+            _log.warning("[DEPLOYMENT] cicd_generation_not_queued | %s", cicd_exc)
 
     except TerraformError as exc:
         _log.error(

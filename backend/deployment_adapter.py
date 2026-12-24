@@ -59,6 +59,7 @@ def run_application_deployment(
     # dependency order.  Components with no deploy step (ecr, rds) are skipped.
     components = strategy_json.get("components", [])
     all_outputs: Dict[str, Any] = {}
+    ci_facts: list = []
 
     if components:
         # Build a simple dependency order (topological sort by dependency list)
@@ -81,6 +82,8 @@ def run_application_deployment(
                 component=comp,
             )
             all_outputs[comp.get("name", target)] = result.get("outputs", {})
+            if result.get("ci"):
+                ci_facts.append({"component": comp.get("name", target), **result["ci"]})
     else:
         # Legacy: no components — try primary target
         fn = adapter_map.get(primary_target)
@@ -94,11 +97,15 @@ def run_application_deployment(
                 component=None,
             )
             all_outputs["default"] = result.get("outputs", {})
+            if result.get("ci"):
+                ci_facts.append({"component": "app", **result["ci"]})
 
     logger.info(
         "[ADAPTER] app_deploy_done | deployment_id=%s", deployment.id
     )
-    return {"outputs": all_outputs}
+    # `ci`: how each component was built and released, so the CI/CD workflow
+    # (cicd_pipeline) repeats exactly the same steps.
+    return {"outputs": all_outputs, "ci": ci_facts}
 
 
 def run_verification(
@@ -240,12 +247,35 @@ def _deploy_ec2(
                 + (" | ".join(failed[-3:]) or "See the run log on the Ansible page.")
                 + (f" | recap: {recap}" if recap else "")
             )
+    ci = None
+    if has_ansible(workspace) and outputs.get("instance_id"):
+        ci = {
+            "kind": "ec2",
+            "instance_id": outputs.get("instance_id"),
+            "region": deployment.region or env.get("AWS_REGION", "us-east-1"),
+            "settings": _ansible_settings(workspace),
+        }
     return {
         "outputs": {
             "endpoint": f"http://{instance_ip}" if instance_ip else None,
             "instance_ip": instance_ip,
-        }
+        },
+        "ci": ci,
     }
+
+
+def _ansible_settings(workspace: Path) -> Dict[str, Any]:
+    """The app settings the deploy playbook used (group_vars/all/main.yml)."""
+    import yaml
+
+    path = workspace / "ansible" / "group_vars" / "all" / "main.yml"
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    keep = ("app_name", "app_user", "app_dir", "app_runtime", "app_source", "app_workdir",
+            "app_port", "app_requirements", "app_server_package", "app_build", "health_path")
+    return {key: data.get(key) for key in keep if key in data}
 
 
 def _server_app_env(workspace: Path, outputs: Dict[str, Any]) -> Dict[str, str]:
@@ -331,12 +361,11 @@ def _deploy_ecs_fargate(
     # The image is normally built while Terraform applies (see
     # start_artifact_prebuild); build it now only if that did not happen.
     prebuild = _PREBUILDS.pop(str(deployment.id), None)
-    local_ref = (
-        prebuild.result(timeout=_BUILD_TIMEOUT) if prebuild
-        else _build_image(_build_inputs(deployment, project, workspace))
-    )
+    build = prebuild.result(timeout=_BUILD_TIMEOUT) if prebuild else None
+    if not (isinstance(build, dict) and build.get("local_ref")):
+        build = _build_image(_build_inputs(deployment, project, workspace))
     _push_image(
-        local_ref=local_ref,
+        local_ref=build["local_ref"],
         repository_url=repository_url,
         tags=["latest", str(deployment.id).replace("-", "")[:12]],
         region=region,
@@ -354,7 +383,17 @@ def _deploy_ecs_fargate(
             "alb_dns": alb_dns,
             "ecs_cluster": cluster,
             "ecs_service": service,
-        }
+        },
+        "ci": {
+            "kind": "ecs_fargate",
+            "cluster": cluster,
+            "service": service,
+            "repository_url": repository_url,
+            "region": region,
+            "dockerfile": build.get("dockerfile"),
+            "dockerfile_content": build.get("dockerfile_content"),
+            "context": build.get("context") or ".",
+        },
     }
 
 
@@ -391,13 +430,13 @@ def _deploy_s3_cloudfront(
     # start_artifact_prebuild). With a backend, the build has to wait for the
     # backend's public URL, which only exists after apply.
     prebuild = _PREBUILDS.pop(str(deployment.id), None)
-    if prebuild:
-        build_dir = Path(prebuild.result(timeout=_BUILD_TIMEOUT))
-    else:
+    site = prebuild.result(timeout=_BUILD_TIMEOUT) if prebuild else None
+    if not (isinstance(site, dict) and site.get("site_dir")):
         inputs = _build_inputs(deployment, project, workspace)
         if outputs.get("api_url"):
             inputs["build_env"] = {name: str(outputs["api_url"]) for name in _API_URL_ENV_NAMES}
-        build_dir = Path(_build_static_site(inputs))
+        site = _build_static_site(inputs)
+    build_dir = Path(site["site_dir"])
     uploaded = _upload_static_site(build_dir, bucket, region, env)
     if cf_id:
         _boto3_session(env, region).client("cloudfront").create_invalidation(
@@ -416,7 +455,15 @@ def _deploy_s3_cloudfront(
             "cloudfront_url": endpoint,
             "s3_bucket": bucket,
             "cloudfront_distribution_id": cf_id,
-        }
+        },
+        "ci": {
+            "kind": "s3_cloudfront",
+            "bucket": bucket,
+            "distribution_id": cf_id,
+            "region": region,
+            "app_dir": site.get("app_dir") or ".",
+            "build_env": site.get("build_env") or {},
+        },
     }
 
 
@@ -762,7 +809,7 @@ def _run(cmd: list, *, timeout: int, input_text: Optional[str] = None, what: str
 
 _BUILD_TIMEOUT = 1800
 _BUILD_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image-build")
-_PREBUILDS: Dict[str, "Future[str]"] = {}
+_PREBUILDS: Dict[str, "Future[Dict[str, Any]]"] = {}
 
 
 def _build_inputs(deployment: Any, project: Any, workspace: Path) -> Dict[str, Any]:
@@ -776,16 +823,30 @@ def _build_inputs(deployment: Any, project: Any, workspace: Path) -> Dict[str, A
     }
 
 
-def _build_image(inputs: Dict[str, Any]) -> str:
-    """Fetch the source, pick/synthesize a Dockerfile and build a local image."""
+def _build_image(inputs: Dict[str, Any]) -> Dict[str, Any]:
+    """Fetch the source, pick/synthesize a Dockerfile and build a local image.
+
+    Returns the local image ref plus how it was built: the repository
+    Dockerfile and context (paths relative to the repository root), or the
+    content of a Dockerfile Infra Genie wrote (not in the repository).
+    """
     source_dir = _project_source_dir(inputs["source"])
     dockerfile, context_dir = _select_dockerfile(source_dir, inputs["apps"], inputs["workspace"])
+    try:
+        facts: Dict[str, Any] = {"dockerfile": dockerfile.relative_to(source_dir).as_posix(),
+                                 "dockerfile_content": None}
+    except ValueError:
+        facts = {"dockerfile": None, "dockerfile_content": dockerfile.read_text(encoding="utf-8")}
+    try:
+        facts["context"] = context_dir.relative_to(source_dir).as_posix() or "."
+    except ValueError:
+        facts["context"] = "."
     local_ref = f"infragenie-build:{inputs['deployment_id'].replace('-', '')[:12]}"
     logger.info("[ADAPTER] image_build_start | ref=%s", local_ref)
     _run(["docker", "build", "--platform", "linux/amd64", "-f", str(dockerfile),
           "-t", local_ref, str(context_dir)], timeout=_BUILD_TIMEOUT, what="docker build")
     logger.info("[ADAPTER] image_build_done | ref=%s", local_ref)
-    return local_ref
+    return {"local_ref": local_ref, **facts}
 
 
 def start_artifact_prebuild(deployment: Any, project: Any, workspace: Path) -> None:
@@ -847,7 +908,7 @@ def _frontend_dir(source_dir: Path) -> Path:
     return min(candidates)[2]
 
 
-def _build_static_site(inputs: Dict[str, Any]) -> str:
+def _build_static_site(inputs: Dict[str, Any]) -> Dict[str, Any]:
     """Build the site in a throwaway node container and export only its
     output folder (dist/, build/ or out/) to the workspace."""
     source_dir = _project_source_dir(inputs["source"])
@@ -868,7 +929,11 @@ def _build_static_site(inputs: Dict[str, Any]) -> str:
          timeout=_BUILD_TIMEOUT, what="static site build (npm run build)")
     if not (output / "index.html").exists():
         raise RuntimeError("The build finished but produced no index.html.")
-    return str(output)
+    return {
+        "site_dir": str(output),
+        "app_dir": app_dir.relative_to(source_dir).as_posix() or ".",
+        "build_env": dict(inputs.get("build_env") or {}),
+    }
 
 
 def _upload_static_site(build_dir: Path, bucket: str, region: str, env: Dict[str, str]) -> int:

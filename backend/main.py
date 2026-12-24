@@ -1530,3 +1530,7 @@ app.include_router(discovery_router)
 # support cases Infra Genie files (after the user confirms) and tracks.
 from readiness_routes import router as readiness_router
 app.include_router(readiness_router)
+
+# ── CI/CD (GitHub Actions continuous deployment) ──────────────────────────────
+from cicd_routes import router as cicd_router
+app.include_router(cicd_router)

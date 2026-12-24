@@ -15,6 +15,7 @@ import {
 } from '@/api';
 import { PageHeader, EmptyState, LoadingState, ErrorBanner } from '@/components/ui';
 import ArchitectureDiagram from '@/components/ArchitectureDiagram';
+import { ProjectCIPipelines } from '@/components/ContinuousDeployment';
 import { validateZipContents } from '@/zipValidation';
 
 // ── Infrastructure profile ──────────────────────────────────────────────────
@@ -553,6 +554,11 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
       );
     }
 
+    // ── Tab: CI/CD (generated after the first successful deployment) ──
+    if (activeTab === 'cicd') {
+      return <ProjectCIPipelines projectId={project.id} />;
+    }
+
     // ── Tab: Architecture diagram ──
     if (activeTab === 'architecture') {
       const arch = plan.architecture;
@@ -606,6 +612,7 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
   const availableTabs = TABS.filter(({ key }) => {
     if (key === 'analysis') return true;
     if (key === 'discovered_apps') return !!(plan?.discovered_apps?.length);
+    if (key === 'cicd') return !!plan;
     return !!(plan?.[key]);
   });
 

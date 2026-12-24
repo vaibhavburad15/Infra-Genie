@@ -4,10 +4,11 @@ import {
   AlertTriangle, RefreshCw, Users, Hourglass, ShieldCheck, Eye, Plus,
 } from 'lucide-react';
 import {
-  listProjects, listDeployments, listAWSConnections, createDeployment,
+  listProjects, listDeployments, listAWSConnections, createDeployment, listRecentCIRuns,
   timeAgo, parseDate, ForbiddenError,
-  type Project, type CloudAccountOut, type Deployment,
+  type Project, type CloudAccountOut, type Deployment, type CIRun,
 } from '@/api';
+import { CIRunsList } from '@/components/ContinuousDeployment';
 import { PageHeader, StatCard, EmptyState, LoadingState } from '@/components/ui';
 import DeploymentFailurePanel from '@/components/DeploymentFailurePanel';
 
@@ -91,6 +92,8 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
   const [accountId, setAccountId]     = useState('');
   const [creating, setCreating]       = useState(false);
   const [createError, setCreateError] = useState('');
+  // Releases made by GitHub Actions pipelines (outside Infra Genie).
+  const [ciRuns, setCiRuns]           = useState<CIRun[]>([]);
 
   // ── Data loading ────────────────────────────────────────────────────────────
 
@@ -124,6 +127,13 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
   };
 
   useEffect(() => { void load(); }, []);
+
+  useEffect(() => {
+    const loadRuns = () => listRecentCIRuns(10).then(setCiRuns).catch(() => setCiRuns([]));
+    void loadRuns();
+    const timer = setInterval(loadRuns, 60000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Auto-refresh while planning is in progress
   const needsRefresh = deployments.some((d) =>
@@ -448,6 +458,17 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
           </div>
         );
       })}
+
+      {/* Releases from CI (pushes deployed by GitHub Actions, not by Infra Genie) */}
+      {!loading && ciRuns.length > 0 && (
+        <div className="card px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="section-title">Releases from GitHub Actions</h2>
+            <span className="text-xs text-gray-400">Pushes deployed by your CI/CD pipelines</span>
+          </div>
+          <CIRunsList runs={ciRuns} showProject />
+        </div>
+      )}
 
       {/* ── Create plan modal ── */}
       {showCreate && (

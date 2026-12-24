@@ -270,7 +270,7 @@ function Dashboard({ workspaceId }: { workspaceId: string }) {
     switch (activePage) {
       case 'dashboard': return <DashboardPage />;
       case 'projects': return <ProjectsPage />;
-      case 'pipelines': return <PipelinesPage />;
+      case 'pipelines': return <PipelinesPage onViewResults={openDeploymentResults} />;
       case 'deployments':
         return (
           <DeploymentsPage

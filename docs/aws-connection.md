@@ -438,6 +438,18 @@ elasticloadbalancing:DescribeLoadBalancers, rds:DescribeDBInstances, rds:Describ
 eks:ListClusters, elasticache:DescribeCacheClusters, es:ListDomainNames
 ```
 
+Continuous deployment setup (section 10b) additionally needs:
+
+```
+iam:ListOpenIDConnectProviders, iam:CreateOpenIDConnectProvider, iam:GetOpenIDConnectProvider,
+iam:TagOpenIDConnectProvider
+iam:CreateRole, iam:GetRole, iam:TagRole, iam:UpdateAssumeRolePolicy, iam:ListRolePolicies,
+iam:ListAttachedRolePolicies, iam:PutRolePolicy, iam:GetRolePolicy, iam:AttachRolePolicy
+                                                (only roles named ig-*-github-deploy / ig-*-ssm-instance)
+iam:CreateInstanceProfile, iam:GetInstanceProfile, iam:AddRoleToInstanceProfile, iam:PassRole
+ec2:DescribeIamInstanceProfileAssociations, ec2:AssociateIamInstanceProfile   (EC2 deployments)
+```
+
 ---
 
 ## 10a. Production Readiness and AWS Requests
@@ -494,6 +506,40 @@ timeline. When AWS waits on the customer (`pending-customer-action`), the reques
 `action_required` and the Cloud Accounts page shows a banner. Replies can be sent from Infra
 Genie when the Support API is available. Console-filed cases cannot be read through the API,
 so they are tracked by re-running the CloudFront check until it passes.
+
+---
+
+## 10b. Continuous Deployment (GitHub Actions)
+
+Infra Genie does the first deployment itself. After it succeeds, the CI/CD agent
+(`backend/cicd_service.py`) generates a GitHub Actions workflow so every later push
+redeploys without Infra Genie:
+
+- **Built from what was deployed, not guessed.** The deploy adapter records how each
+  component was released (Dockerfile and build context, site folder and build-time API
+  URL, server settings). `backend/cicd_pipeline.py` turns that into jobs with the real
+  ECR repository, ECS cluster/service, S3 bucket, CloudFront distribution and instance.
+  Components without a template (for example Lambda or EKS chosen by the LLM) get deploy
+  steps written by the LLM. Those steps are validated (allowed actions only, no secrets)
+  and marked for review.
+- **No AWS keys in GitHub.** On the user's confirmation, Terraform (in
+  `<deployment workspace>/cicd`) creates GitHub's OIDC identity provider (once per
+  account, reused by later pipelines) and a role that trusts only
+  `repo:<owner>/<repo>:ref:refs/heads/<branch>`. Its inline policy covers only the
+  workflow's resources: push to the ECR repository, update/describe the ECS service,
+  put objects in the bucket, invalidate the distribution, or send the deploy command to
+  the instance. EC2 deployments also get an SSM instance profile, because SSH stays
+  closed to GitHub.
+- **Delivered as a pull request.** With a GitHub token (encrypted with a key derived from
+  `SECRET_KEY`), Infra Genie opens a PR that adds `.github/workflows/deploy.yml`. If the
+  first deploy used a generated Dockerfile, the PR also adds `.infragenie/Dockerfile`.
+  Uploaded projects enter their repository and can download the files instead.
+- **Existing CI is kept.** A workflow file Infra Genie did not write is never replaced.
+  If a workflow already runs on pushes to the branch, deploys are chained to it with
+  `workflow_run` and run only after it passes. Workflows that already deploy to AWS are
+  flagged.
+- **Runs are tracked.** The Pipelines page and the Deployments page read workflow runs
+  from the GitHub API: status, commit, duration, and the failed job and step.
 
 ---
 

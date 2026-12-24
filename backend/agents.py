@@ -422,18 +422,6 @@ async def kubernetes_agent(state: AgentState) -> dict:
     return {"kubernetes_artifacts": result, **_log(state, "Kubernetes Agent", result[:400])}
 
 
-async def cicd_agent(state: AgentState) -> dict:
-    _emit(state, "CI/CD Agent", "Generating GitHub Actions workflow…")
-    sys_prompt = (
-        "You are a CI/CD AI Agent. Produce a GitHub Actions workflow YAML with "
-        "build -> test -> docker push -> deploy steps, tuned to the project's "
-        "package manager and test framework from ProjectDetails. Return YAML only."
-    )
-    user = _summary_block(state)
-    result = await _streamed_ask(state, "CI/CD Agent", sys_prompt, user, max_tokens=1500)
-    return {"cicd_artifacts": result, **_log(state, "CI/CD Agent", result[:400])}
-
-
 async def architecture_agent(state: AgentState) -> dict:
     _emit(state, "Architecture Agent", "Generating visual architecture diagram…")
     sys_prompt = (
@@ -575,7 +563,6 @@ async def aggregate_results(state: AgentState) -> dict:
         "docker": state.get("docker_artifacts", ""),
         "terraform": state.get("terraform_artifacts", ""),
         "kubernetes": state.get("kubernetes_artifacts", ""),
-        "cicd": state.get("cicd_artifacts", ""),
         "architecture": _parse_architecture(state.get("architecture_notes", "")),
         "monitoring": state.get("monitoring_config", ""),
         "security": state.get("security_config", ""),
@@ -591,13 +578,12 @@ async def aggregate_results(state: AgentState) -> dict:
 
 async def run_all_agents(state: AgentState) -> dict:
     _emit(state, "InfraGenie",
-          f"Launching 7 specialist agents in parallel for the "
+          f"Launching 6 specialist agents in parallel for the "
           f"{normalize_profile(state.get('infra_profile'))} profile; Terraform follows the results…")
 
     agent_fns = [
         ("Docker Agent", "docker_artifacts", docker_agent),
         ("Kubernetes Agent", "kubernetes_artifacts", kubernetes_agent),
-        ("CI/CD Agent", "cicd_artifacts", cicd_agent),
         ("Architecture Agent", "architecture_notes", architecture_agent),
         ("Monitoring Agent", "monitoring_config", monitoring_agent),
         ("Security Agent", "security_config", security_agent),

@@ -122,10 +122,12 @@ AGENT_ROSTER: List[dict] = [
         "name": "CI/CD Agent",
         "role": "Automates deployment workflows",
         "category": "artifacts",
-        "outputs": [".github/workflows/deploy.yml", "Build · Test · Push · Deploy"],
+        "outputs": [".github/workflows/deploy.yml", "GitHub OIDC role · pull request"],
         "description": (
-            "Generates GitHub Actions workflows for the full pipeline — test → "
-            "build → scan → push → deploy."
+            "Runs after the first successful deployment: builds a GitHub Actions "
+            "workflow from what was actually deployed (test → build → push → "
+            "deploy), a least-privilege GitHub OIDC role in AWS, and a pull "
+            "request. Writes deploy steps for targets without a template."
         ),
         "optional": True,
         "model": _LLM_MODEL,
