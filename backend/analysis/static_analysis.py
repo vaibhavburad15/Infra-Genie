@@ -42,6 +42,9 @@ LANG_EXT = {
 }
 TEXT_LIKE = frozenset(LANG_EXT.keys())
 
+# Frameworks that wrap a web app as a desktop program.
+DESKTOP_FRAMEWORKS = frozenset({"Electron", "Tauri"})
+
 # dependency-name → (display-name, category). Categories: framework | build |
 # test | lint | runtime | db | cloud | cicd | tooling.
 FRAMEWORK_SIGNATURES: dict[str, tuple[str, str]] = {
@@ -384,11 +387,14 @@ def analyze_repo_static(source: str) -> dict[str, Any]:
                 doc_files.append(p)
 
         # Manifests / detection
-        if name == "package.json" and not version_map_pkg:
+        # Read every package.json: in a monorepo the frontend's own manifest,
+        # not the root one, is what lists React/Vue/etc. The first one wins
+        # when the same dependency appears twice (root is sorted first).
+        if name == "package.json":
             pkg = _read_json(p)
             if isinstance(pkg, dict):
-                vmap = _extract_versions_from_pkg(pkg)
-                version_map_pkg.update(vmap)
+                for dep, version in _extract_versions_from_pkg(pkg).items():
+                    version_map_pkg.setdefault(dep, version)
                 # Entry points
                 main = pkg.get("main")
                 if isinstance(main, str): entry_points.append(main)
@@ -530,7 +536,13 @@ def analyze_repo_static(source: str) -> dict[str, Any]:
     # Top language = by loc
     top_languages = sorted(loc_by_lang.items(), key=lambda kv: (-kv[1], kv[0]))
     primary_language = top_languages[0][0] if top_languages else None
-    primary_framework = by_category["framework"][0]["name"] if by_category["framework"] else None
+    # A desktop wrapper is never what gets deployed, so it is only the primary
+    # framework when nothing else was found.
+    framework_names = [f["name"] for f in by_category["framework"]]
+    primary_framework = next(
+        (n for n in framework_names if n not in DESKTOP_FRAMEWORKS),
+        framework_names[0] if framework_names else None,
+    )
 
     # Docker hint: if Postgres / Redis / etc. are in compose, mark has_database=True
     has_database_hint = bool(docker_db_services) or any(

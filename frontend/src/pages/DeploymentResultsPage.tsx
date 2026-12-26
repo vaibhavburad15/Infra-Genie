@@ -35,9 +35,11 @@ import {
   ExternalLink,
   ChevronDown,
   ChevronRight,
+  Undo2,
 } from 'lucide-react';
 import { getDeploymentResults, timeAgo, type DeploymentResults } from '@/api';
 import ContinuousDeploymentPanel from '@/components/ContinuousDeployment';
+import RollbackDialog from '@/components/RollbackDialog';
 
 // ── Props ─────────────────────────────────────────────────────────────────────
 
@@ -50,9 +52,10 @@ interface DeploymentResultsPageProps {
 
 const TERMINAL_STATUSES = new Set([
   'deployed', 'failed', 'apply_failed', 'application_deploy_failed', 'verification_failed',
+  'rolled_back', 'rollback_failed',
 ]);
 const POLLING_STATUSES = new Set([
-  'applying', 'infrastructure_ready', 'deploying_application', 'verifying',
+  'applying', 'infrastructure_ready', 'deploying_application', 'verifying', 'rolling_back',
 ]);
 
 function stageStatusClass(s: string | null | undefined): string {
@@ -79,12 +82,14 @@ function humanStageStatus(s: string | null | undefined): string {
     deploying:  'Deploying…',
     running:    'Running…',
     skipped:    'Skipped',
+    destroyed:  'Removed',
   };
   return s ? (map[s] ?? s) : '—';
 }
 
 function overallStatusClass(status: string): string {
   if (status === 'deployed')                   return 'bg-emerald-50 border-emerald-200 text-emerald-800';
+  if (status === 'rolled_back')                return 'bg-gray-50 border-gray-200 text-gray-800';
   if (status === 'verification_failed' || status === 'application_deploy_failed')
     return 'bg-orange-50 border-orange-200 text-orange-800';
   if (status.includes('failed') || status === 'failed')
@@ -99,6 +104,9 @@ function overallStatusLabel(status: string): string {
     application_deploy_failed: 'Infrastructure ready — application deploy failed',
     verification_failed:       'Deployed — health verification failed',
     failed:                    'Deployment failed',
+    rolling_back:              'Rolling back — removing AWS resources',
+    rolled_back:               'Rolled back — all AWS resources removed',
+    rollback_failed:           'Rollback failed — some AWS resources may still exist',
   };
   return map[status] ?? status.replace(/_/g, ' ');
 }
@@ -128,6 +136,7 @@ export default function DeploymentResultsPage({
   const [error, setError]       = useState('');
   const [outputsOpen, setOutputsOpen] = useState(false);
   const [verifyOpen, setVerifyOpen]   = useState(false);
+  const [rollbackOpen, setRollbackOpen] = useState(false);
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fetch = useCallback(async (quiet = false) => {
@@ -190,7 +199,9 @@ export default function DeploymentResultsPage({
   const hasOutputs = Object.keys(results.outputs || {}).length > 0;
   const hasVerification = results.verification_results &&
     Object.keys(results.verification_results).length > 0;
-  const isStillRunning = POLLING_STATUSES.has(results.status);
+  const isStillRunning = POLLING_STATUSES.has(results.status) && !results.rollback_stalled;
+  const isRollback = ['rolling_back', 'rolled_back', 'rollback_failed'].includes(results.status);
+  const duration = isRollback ? results.rollback?.duration_seconds : results.duration_seconds;
 
   return (
     <div className="page space-y-5">
@@ -223,23 +234,72 @@ export default function DeploymentResultsPage({
         <div className="w-10 h-10 rounded-xl bg-white/60 flex items-center justify-center flex-shrink-0">
           {results.status === 'deployed'
             ? <CheckCircle2 size={20} className="text-emerald-600" />
-            : results.status.includes('failed') || results.status === 'failed'
+            : results.status === 'rolled_back'
+            ? <Undo2 size={20} className="text-gray-600" />
+            : results.status.includes('failed') || results.rollback_stalled
               ? <AlertTriangle size={20} className="text-red-500" />
               : <Loader size={20} className="animate-spin text-amber-600" />
           }
         </div>
         <div className="flex-1 min-w-0">
-          <p className="font-semibold text-sm">{overallStatusLabel(results.status)}</p>
-          {results.duration_seconds && (
+          <p className="font-semibold text-sm">
+            {results.rollback_stalled ? 'Rollback stopped before it finished' : overallStatusLabel(results.status)}
+          </p>
+          {!!duration && (
             <p className="text-xs mt-0.5 opacity-80">
-              Completed in {formatDuration(results.duration_seconds)}
+              Completed in {formatDuration(duration)}
+            </p>
+          )}
+          {results.rollback_stalled ? (
+            <p className="text-xs mt-0.5 opacity-80">
+              The worker is not running this rollback. Restart the worker, then retry.
+            </p>
+          ) : results.status === 'rolling_back' && (
+            <p className="text-xs mt-0.5 opacity-80">
+              This usually takes 5–20 minutes. You can leave this page.
             </p>
           )}
         </div>
         {isStillRunning && (
           <span className="text-xs opacity-70 self-center">Refreshing…</span>
         )}
+        {results.can_rollback && (
+          <button onClick={() => setRollbackOpen(true)} className="btn btn-danger btn-sm self-center flex-shrink-0">
+            <Undo2 size={14} />
+            {results.status === 'rollback_failed' || results.rollback_stalled ? 'Retry rollback' : 'Rollback'}
+          </button>
+        )}
       </div>
+
+      {rollbackOpen && (
+        <RollbackDialog
+          deploymentId={deploymentId}
+          results={results}
+          onClose={() => setRollbackOpen(false)}
+          onStarted={() => { setRollbackOpen(false); void fetch(true); }}
+        />
+      )}
+
+      {/* ── Rollback result ── */}
+      {results.status === 'rolled_back' && results.rollback && (
+        <div className="card px-5 py-4 space-y-3">
+          <h2 className="section-title">Removed from AWS</h2>
+          {results.rollback.destroyed?.length ? (
+            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
+              {results.rollback.destroyed.map((address) => (
+                <li key={address} className="font-mono text-xs text-gray-600 truncate" title={address}>{address}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-gray-600 text-sm">This deployment had no AWS resources left to remove.</p>
+          )}
+          {results.rollback.notes?.map((note) => (
+            <p key={note} className="flex items-start gap-2 text-amber-800 text-xs">
+              <AlertCircle size={13} className="mt-0.5 flex-shrink-0" /> {note}
+            </p>
+          ))}
+        </div>
+      )}
 
       {/* ── Application endpoint ── */}
       {endpoint && (

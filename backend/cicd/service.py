@@ -475,6 +475,52 @@ def _apply_role(pipe: Any, deployment: Any, account: Any) -> None:
     pipe.role_details = details
 
 
+def destroy_role(pipe: Any, deployment: Any, env: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Remove the AWS role CI/CD setup created. Returns (destroyed, notes).
+
+    The GitHub OIDC provider is account-wide: when another role still trusts it,
+    it is dropped from this state and left in AWS instead of being destroyed.
+    """
+    import boto3
+    from deployment.planner import (
+        _terraform_command, _with_plugin_cache, deployment_workspace, destroy_infrastructure,
+    )
+
+    folder = deployment_workspace(deployment.id) / "cicd"
+    notes: list[str] = []
+    if _state_has_provider(folder):
+        tf_env = _with_plugin_cache(env)
+        _terraform_command(["init", "-input=false", "-no-color"], folder, tf_env, 900)
+        state = _terraform_command(["state", "list"], folder, tf_env, 120).split()
+        own = {cp.role_names(pipe.facts or {})["deploy"], (pipe.role_details or {}).get("role_name")}
+        iam = boto3.Session(aws_access_key_id=env["AWS_ACCESS_KEY_ID"],
+                            aws_secret_access_key=env["AWS_SECRET_ACCESS_KEY"],
+                            aws_session_token=env.get("AWS_SESSION_TOKEN") or None).client("iam")
+        shared = any(
+            role["RoleName"] not in own
+            and cp.GITHUB_OIDC_HOST in json.dumps(role.get("AssumeRolePolicyDocument") or {})
+            for page in iam.get_paginator("list_roles").paginate() for role in page["Roles"]
+        )
+        providers = [a for a in state if a.startswith("aws_iam_openid_connect_provider.")]
+        if shared and providers:
+            _terraform_command(["state", "rm", *providers], folder, tf_env, 120)
+            notes.append("Kept the GitHub OIDC provider in AWS because other roles in the account use it.")
+    destroyed = destroy_infrastructure(folder, env)
+
+    pipe.role_status = "not_created"
+    pipe.role_arn = None
+    pipe.role_subject = None
+    pipe.status = derive_status(pipe)
+    if destroyed:
+        add_event(pipe, "role_removed", "Deployment rolled back: the AWS role was removed")
+    if pipe.pr_number and pipe.pr_state != "closed":
+        notes.append(
+            f"The GitHub Actions workflow in {pipe.repo_full_name} was not changed. "
+            + ("Delete it from the repository, or its runs will fail." if pipe.pr_state == "merged"
+               else f"Close pull request #{pipe.pr_number} if you no longer need it."))
+    return destroyed, notes
+
+
 def _open_pr(pipe: Any, token: Optional[str]) -> None:
     if not token:
         raise RuntimeError("Connect GitHub first: Infra Genie needs a token to open the pull request.")

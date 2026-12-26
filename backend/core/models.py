@@ -104,9 +104,12 @@ async def init_db():
             "ALTER TABLE deployments ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP"))
         await conn.execute(text(
             "ALTER TABLE deployments ADD COLUMN IF NOT EXISTS plan_created_at TIMESTAMP"))
+        await conn.execute(text(
+            "ALTER TABLE deployments ADD COLUMN IF NOT EXISTS rollback_details JSON"))
         # Existing deployments use a PostgreSQL enum; extend it in place.
         for _deployment_status in (
-            "draft", "planning", "plan_ready", "rejected", "approved", "applying", "deployed"
+            "draft", "planning", "plan_ready", "rejected", "approved", "applying", "deployed",
+            "rolling_back", "rolled_back", "rollback_failed",
         ):
             await conn.execute(text(
                 f"ALTER TYPE deploymentstatus ADD VALUE IF NOT EXISTS '{_deployment_status}'"))
@@ -196,6 +199,10 @@ class DeploymentStatus(str, enum.Enum):
     application_deploy_failed = "application_deploy_failed"
     verification_failed = "verification_failed"
     failed = "failed"
+    # Rollback (terraform destroy of everything the deployment created)
+    rolling_back = "rolling_back"
+    rolled_back = "rolled_back"
+    rollback_failed = "rollback_failed"
     # Legacy aliases kept for backwards compatibility
     pending = "pending"
     running = "running"
@@ -338,6 +345,8 @@ class Deployment(Base):
     verification_results: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     # Structured failure (title, actual error, suggestion, one-click resolutions).
     failure_details: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    # Rollback: job id, who/when, destroyed resources, notes, error.
+    rollback_details: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
 
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

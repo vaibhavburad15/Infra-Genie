@@ -879,6 +879,121 @@ def task_run_deployment(deployment_id: str) -> None:
         db.close()
 
 
+def task_rollback_deployment(deployment_id: str) -> None:
+    """Destroy every AWS resource a deployment created.
+
+      ROLLING_BACK → ROLLED_BACK | ROLLBACK_FAILED
+
+    Runs terraform destroy on the deployment's own state, then removes the
+    CI/CD role. Repeatable: a retry continues from what is left in the state.
+    """
+    import logging as _log_mod
+    _log = _log_mod.getLogger(__name__)
+
+    from cicd.service import destroy_role
+    from core.models import (
+        AuditLog, CIPipeline, CloudAccount, Deployment, DeploymentStatus, Project, ProjectStatus,
+    )
+    from deployment.errors import terraform_error_block
+    from deployment.planner import (
+        TerraformError, assume_role_environment, deployment_workspace, destroy_infrastructure,
+    )
+
+    db = _get_sync_session()
+    started = datetime.utcnow()
+    try:
+        deployment = (
+            db.query(Deployment)
+            .filter(Deployment.id == deployment_id)
+            .with_for_update(skip_locked=True)
+            .first()
+        )
+        if deployment is None or deployment.status != DeploymentStatus.rolling_back:
+            _log.info("[ROLLBACK] skipped | deployment_id=%s", deployment_id)
+            return
+        details = dict(deployment.rollback_details or {})
+        destroyed = list(details.get("destroyed") or [])  # from an earlier partial attempt
+        db.commit()  # release the row lock; status keeps other actions out
+
+        try:
+            account = db.query(CloudAccount).filter(
+                CloudAccount.id == deployment.cloud_account_id).first()
+            if account is None:
+                raise TerraformError("The connected AWS account no longer exists.",
+                                     error_kind="workspace_error")
+            terraform_dir = deployment_workspace(deployment.id) / "terraform"
+            if deployment.deployment_outputs and not (terraform_dir / "terraform.tfstate").exists():
+                # Without the state nothing can be destroyed; never claim success.
+                raise TerraformError(
+                    f"The Terraform state for this deployment is missing ({terraform_dir}), so its "
+                    "resources cannot be identified. Delete them in the AWS console.",
+                    error_kind="workspace_error")
+
+            _log.info("[ROLLBACK] started | deployment_id=%s", deployment_id)
+            env = assume_role_environment(account)
+            destroyed += destroy_infrastructure(terraform_dir, env)
+            details["destroyed"] = destroyed
+            deployment.rollback_details = dict(details)
+            db.commit()
+
+            notes: list[str] = []
+            pipe = db.query(CIPipeline).filter(CIPipeline.deployment_id == deployment.id).first()
+            if pipe is not None:
+                role_resources, notes = destroy_role(pipe, deployment, env)
+                destroyed += [f"cicd: {address}" for address in role_resources]
+        except Exception as exc:
+            _log.exception("[ROLLBACK] failed | deployment_id=%s", deployment_id)
+            db.rollback()
+            message = (terraform_error_block(str(exc)) or str(exc)).strip()[:4000]
+            finished = datetime.utcnow()
+            deployment.status = DeploymentStatus.rollback_failed
+            deployment.error_message = message
+            deployment.updated_at = finished
+            deployment.rollback_details = {
+                **(deployment.rollback_details or {}), "error": message,
+                "destroyed": destroyed + list(getattr(exc, "destroyed", [])),
+                "finished_at": finished.isoformat() + "Z",
+            }
+            db.add(AuditLog(
+                org_id=deployment.org_id, action="deployment.rollback.failed",
+                target_type="deployment", target_id=str(deployment.id),
+                metadata_json={"error": message[:500]}))
+            db.commit()
+            return
+
+        finished = datetime.utcnow()
+        deployment.status = DeploymentStatus.rolled_back
+        deployment.infra_status = "destroyed"
+        deployment.app_deploy_status = "destroyed"
+        deployment.verification_status = None
+        deployment.verification_results = None
+        deployment.deployment_outputs = {}
+        deployment.error_message = None
+        deployment.failure_details = None
+        deployment.updated_at = finished
+        deployment.rollback_details = {
+            **details, "destroyed": destroyed, "notes": notes, "error": None,
+            "finished_at": finished.isoformat() + "Z",
+            "duration_seconds": int((finished - started).total_seconds()),
+        }
+        project = db.query(Project).filter(Project.id == deployment.project_id).first()
+        still_deployed = db.query(Deployment.id).filter(
+            Deployment.project_id == deployment.project_id,
+            Deployment.id != deployment.id,
+            Deployment.status == DeploymentStatus.deployed,
+        ).first()
+        if project and project.status == ProjectStatus.deployed and not still_deployed:
+            project.status = ProjectStatus.ready
+        db.add(AuditLog(
+            org_id=deployment.org_id, action="deployment.rollback.success",
+            target_type="deployment", target_id=str(deployment.id),
+            metadata_json={"destroyed": len(destroyed)}))
+        db.commit()
+        _log.info("[ROLLBACK] success | deployment_id=%s | destroyed=%d", deployment_id, len(destroyed))
+    finally:
+        db.close()
+
+
 def _record_failure(deployment: Any, error: Any, stage: str,
                     env: Optional[dict] = None) -> None:
     """Store structured failure details (actual error + one-click fixes) and a

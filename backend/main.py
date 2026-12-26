@@ -887,6 +887,105 @@ async def apply_deployment(
     return deployment
 
 
+# Statuses after which AWS resources may exist for the deployment.
+_ROLLBACK_STATUSES = {
+    DeploymentStatus.deployed, DeploymentStatus.success, DeploymentStatus.apply_failed,
+    DeploymentStatus.application_deploy_failed, DeploymentStatus.verification_failed,
+    DeploymentStatus.rollback_failed,
+}
+_ROLLBACK_JOB_TIMEOUT = 3900
+
+
+def _rollback_stalled(deployment: Deployment) -> bool:
+    """True when a deployment says ROLLING_BACK but no worker job is doing it
+    (the worker was stopped or crashed), so it may be started again."""
+    from rq.exceptions import NoSuchJobError
+    from rq.job import Job
+
+    if deployment.status != DeploymentStatus.rolling_back:
+        return False
+    job_id = (deployment.rollback_details or {}).get("job_id")
+    try:
+        job = Job.fetch(job_id or "", connection=get_redis_conn())
+        if job.get_status(refresh=False) not in ("queued", "started", "deferred", "scheduled"):
+            # The job ended without recording a result; allow for the final commit.
+            return (datetime.utcnow() - (deployment.updated_at or datetime.min)).total_seconds() > 30
+        started = job.started_at.replace(tzinfo=None) if job.started_at else None
+        return bool(started) and (datetime.utcnow() - started).total_seconds() > _ROLLBACK_JOB_TIMEOUT
+    except NoSuchJobError:
+        return True
+    except Exception:  # Redis unavailable: do not guess
+        return False
+
+
+@app.post("/api/deployments/{deployment_id}/rollback", response_model=DeploymentOut,
+          status_code=202, tags=["deployments"])
+async def rollback_deployment(
+    deployment_id: UUID,
+    current_user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Destroy every AWS resource this deployment created (terraform destroy,
+    then the CI/CD role). Irreversible: databases and their data are deleted.
+
+    Runs in the worker; poll GET /api/deployments/{id}/results.
+    """
+    org = await resolve_current_org(current_user, db)
+    # Lock the row so two clicks cannot both start a rollback.
+    deployment = (await db.execute(select(Deployment).where(
+        Deployment.id == deployment_id,
+        Deployment.org_id == org.id,
+    ).with_for_update())).scalar_one_or_none()
+    if not deployment:
+        raise HTTPException(404, "Deployment not found")
+    await _require_deployment_admin(deployment, current_user, db, "roll back this deployment")
+
+    if deployment.status == DeploymentStatus.rolling_back:
+        if not await asyncio.to_thread(_rollback_stalled, deployment):
+            return deployment
+    elif deployment.status not in _ROLLBACK_STATUSES:
+        raise HTTPException(
+            409,
+            f"A deployment in '{deployment.status.value if deployment.status else 'unknown'}' "
+            "status cannot be rolled back.",
+        )
+
+    account = (await db.execute(select(CloudAccount).where(
+        CloudAccount.id == deployment.cloud_account_id,
+    ))).scalar_one_or_none()
+    if not account or account.status != CloudAccountStatus.connected:
+        raise HTTPException(409, "The AWS account is no longer connected. Reconnect it, then roll back.")
+
+    previous = (deployment.status, deployment.error_message, deployment.rollback_details)
+    job_id = f"rollback-{deployment.id}-{secrets.token_hex(4)}"
+    deployment.status = DeploymentStatus.rolling_back
+    deployment.error_message = None
+    deployment.updated_at = datetime.utcnow()
+    deployment.rollback_details = {
+        "job_id": job_id,
+        "requested_by": str(current_user.id),
+        "started_at": datetime.utcnow().isoformat() + "Z",
+        "destroyed": (deployment.rollback_details or {}).get("destroyed") or [],
+    }
+    db.add(AuditLog(
+        org_id=org.id, actor_id=current_user.id, action="deployment.rollback.queued",
+        target_type="deployment", target_id=str(deployment.id),
+        metadata_json={"previous_status": previous[0].value, "region": deployment.region},
+    ))
+    await db.commit()
+    try:
+        from jobs.tasks import task_rollback_deployment
+        get_queue().enqueue(task_rollback_deployment, str(deployment.id),
+                            job_id=job_id, job_timeout=_ROLLBACK_JOB_TIMEOUT)
+    except Exception as exc:
+        deployment.status, deployment.error_message, deployment.rollback_details = previous
+        await db.commit()
+        raise HTTPException(
+            503, "Could not queue the rollback. Check the worker and Redis. Detail: " + str(exc)[:500])
+    await db.refresh(deployment)
+    return deployment
+
+
 class ResolveDeployment(BaseModel):
     option: int  # index into deployment.failure_details["resolutions"]
 
@@ -1026,7 +1125,8 @@ async def _org_deployment(deployment_id: UUID, current_user: User, db: AsyncSess
     return deployment
 
 
-async def _require_deployment_admin(deployment: Deployment, current_user: User, db: AsyncSession) -> None:
+async def _require_deployment_admin(deployment: Deployment, current_user: User, db: AsyncSession,
+                                    action: str = "run playbooks") -> None:
     """Owner of the deployment, or an org owner/admin."""
     if deployment.user_id and deployment.user_id == current_user.id:
         return
@@ -1035,7 +1135,7 @@ async def _require_deployment_admin(deployment: Deployment, current_user: User, 
         Membership.org_id == deployment.org_id,
     ))).scalar_one_or_none()
     if not membership or membership.role not in (OrgRole.owner.value, OrgRole.admin.value):
-        raise HTTPException(403, "Only the deployment owner or an org admin can run playbooks.")
+        raise HTTPException(403, f"Only the deployment owner or an org admin can {action}.")
 
 
 def _run_summary(run: AnsibleRun, include_log: bool = False) -> dict:
@@ -1276,6 +1376,7 @@ async def get_deployment_results(
 
     # Redact sensitive output keys before returning to browser
     safe_outputs = _redact_outputs(deployment.deployment_outputs or {})
+    rollback_stalled = await asyncio.to_thread(_rollback_stalled, deployment)
 
     return {
         "deployment_id": str(deployment.id),
@@ -1307,6 +1408,11 @@ async def get_deployment_results(
         "error_message": deployment.error_message,
         # Plan summary for context
         "plan_summary": deployment.plan_summary,
+        # Rollback
+        "can_rollback": deployment.status in _ROLLBACK_STATUSES or rollback_stalled,
+        "rollback_stalled": rollback_stalled,
+        "rollback": {k: v for k, v in (deployment.rollback_details or {}).items()
+                     if k not in ("job_id", "requested_by")} or None,
     }
 
 

@@ -40,6 +40,9 @@ const statusBadge: Record<string, string> = {
   application_deploy_failed: 'bg-orange-50 text-orange-700 border-orange-200',
   verification_failed:    'bg-orange-50 text-orange-700 border-orange-200',
   plan_failed:            'bg-red-50 text-red-600 border-red-200',
+  rolling_back:           'bg-amber-50 text-amber-700 border-amber-200',
+  rolled_back:            'bg-gray-100 text-gray-600 border-gray-200',
+  rollback_failed:        'bg-red-50 text-red-600 border-red-200',
   pending:                'bg-gray-100 text-gray-500 border-gray-200',
   running:                'bg-gray-100 text-gray-500 border-gray-200',
   success:                'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -61,6 +64,9 @@ const statusLabel: Record<string, string> = {
   application_deploy_failed: 'app deploy failed',
   verification_failed:    'verification failed',
   plan_failed:            'plan failed',
+  rolling_back:           'rolling back',
+  rolled_back:            'rolled back',
+  rollback_failed:        'rollback failed',
   pending:                'pending',
   running:                'legacy: running',
   success:                'legacy: success',
@@ -138,7 +144,7 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
   // Auto-refresh while planning is in progress
   const needsRefresh = deployments.some((d) =>
     ['planning', 'approved', 'applying', 'infrastructure_ready',
-     'deploying_application', 'verifying'].includes(d.status));
+     'deploying_application', 'verifying', 'rolling_back'].includes(d.status));
   useEffect(() => {
     if (!needsRefresh) return;
     const timer = setInterval(() => { void load(true); }, 5000);
@@ -194,7 +200,7 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
     ['deployed', 'success'].includes(d.status)).length;
   const failedCount = deployments.filter((d) =>
     ['failed', 'apply_failed', 'application_deploy_failed',
-     'verification_failed', 'plan_failed'].includes(d.status)).length;
+     'verification_failed', 'plan_failed', 'rollback_failed'].includes(d.status)).length;
 
   // ── Render ──────────────────────────────────────────────────────────────────
 
@@ -264,11 +270,12 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
       {!loading && !error && deployments.map((dep) => {
         const summary = dep.plan_summary;
         const busy      = ['planning', 'applying', 'infrastructure_ready',
-                           'deploying_application', 'verifying'].includes(dep.status);
+                           'deploying_application', 'verifying', 'rolling_back'].includes(dep.status);
         const canReview = ['plan_ready', 'awaiting_approval'].includes(dep.status) && Boolean(summary);
         const canViewResult = ['deployed', 'success', 'apply_failed',
                                'application_deploy_failed', 'verification_failed',
-                               'failed'].includes(dep.status);
+                               'failed', 'rolling_back', 'rolled_back',
+                               'rollback_failed'].includes(dep.status);
 
         return (
           <div key={dep.id} className="card overflow-hidden">
@@ -345,6 +352,8 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
                   <Loader size={13} className="animate-spin" />
                   {dep.status === 'planning'
                     ? 'Generating workspace and running terraform init, validate, and plan…'
+                    : dep.status === 'rolling_back'
+                      ? 'Rolling back — removing AWS resources…'
                     : dep.status === 'applying'
                         ? 'Applying infrastructure (terraform apply running)…'
                         : dep.status === 'infrastructure_ready'

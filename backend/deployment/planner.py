@@ -36,6 +36,7 @@ class TerraformError(RuntimeError):
         plan_failed                         — terraform plan returned non-zero
         show_failed                         — terraform show failed to produce usable JSON
         fmt_failed                          — terraform fmt returned non-zero
+        destroy_failed                      — terraform destroy failed or left resources behind
         assume_role_failed                  — STS AssumeRole failed
         workspace_error                     — general workspace / filesystem error
         timeout                             — terraform command exceeded its timeout
@@ -60,6 +61,7 @@ class TerraformError(RuntimeError):
         self.stage = stage
         self.user_message = user_message or message
         self.suggestion = suggestion
+        self.destroyed: list[str] = []  # set when a terraform destroy stops part-way
 
 
 @dataclass
@@ -1742,6 +1744,7 @@ def _terraform_command(args: list[str], cwd: Path, env: dict[str, str], timeout:
             "plan": "plan_failed",
             "show": "show_failed",
             "fmt": "fmt_failed",
+            "destroy": "destroy_failed",
         }
         error_kind = kind_map.get(sub_cmd, "unknown")
         logger.error(
@@ -2015,6 +2018,51 @@ def run_terraform_plan(workspace: Path, env: dict[str, str]) -> TerraformPlanRes
         deployment_id, create, modify, destroy, replace, fingerprint[:16],
     )
     return TerraformPlanResult(workspace, summary, display[-50000:], fingerprint, plan_created_at)
+
+
+def _managed_resources(terraform_dir: Path, env: dict[str, str]) -> list[str]:
+    """Addresses of the real resources in the state (data sources excluded)."""
+    listing = _terraform_command(["state", "list"], terraform_dir, env, 120)
+    return [
+        line.strip() for line in listing.splitlines()
+        if line.strip() and not re.match(r"(?:module\.[^.]+\.)*data\.", line.strip())
+    ]
+
+
+def destroy_infrastructure(terraform_dir: Path, env: dict[str, str]) -> list[str]:
+    """Destroy everything recorded in a Terraform folder's state and return the
+    addresses that were destroyed.
+
+    Only resources in this state are touched, so nothing the deployment did not
+    create can be deleted. Safe to repeat: after a partial failure the state
+    lists what is left, and an empty state is a no-op.
+    """
+    if not (terraform_dir / "terraform.tfstate").exists():
+        return []
+    env = _with_plugin_cache(env)
+    _terraform_command(["init", "-input=false", "-no-color"], terraform_dir, env, 900)
+    resources = _managed_resources(terraform_dir, env)
+    if not resources:
+        return []
+    try:
+        _terraform_command(
+            ["destroy", "-input=false", "-no-color", "-auto-approve"], terraform_dir, env, 3000,
+        )
+    except TerraformError as exc:
+        # Report what this attempt did remove, so a retry's result is complete.
+        try:
+            left = set(_managed_resources(terraform_dir, env))
+            exc.destroyed = [r for r in resources if r not in left]
+        except TerraformError:
+            pass
+        raise
+    remaining = _managed_resources(terraform_dir, env)
+    if remaining:
+        raise TerraformError(
+            "Terraform finished but these resources still exist: " + ", ".join(remaining),
+            error_kind="destroy_failed",
+        )
+    return resources
 
 
 def apply_plan(workspace: Path, env: dict[str, str], plan_name: str = "deployment.tfplan") -> dict[str, Any]:

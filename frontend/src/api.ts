@@ -706,6 +706,27 @@ export interface DeploymentResults {
   completed_at: string | null;
   error_message: string | null;
   plan_summary: DeploymentPlanSummary | null;
+  can_rollback: boolean;
+  /** Marked as rolling back, but no worker job is running it. */
+  rollback_stalled: boolean;
+  rollback: DeploymentRollback | null;
+}
+
+export interface DeploymentRollback {
+  started_at?: string;
+  finished_at?: string;
+  duration_seconds?: number;
+  /** Terraform addresses that were destroyed. */
+  destroyed?: string[];
+  notes?: string[];
+  error?: string | null;
+}
+
+/** Destroy every AWS resource the deployment created. Irreversible. */
+export async function rollbackDeployment(deploymentId: string): Promise<Deployment> {
+  return request<Deployment>(`/api/deployments/${encodeURIComponent(deploymentId)}/rollback`, {
+    method: 'POST',
+  });
 }
 
 export async function getDeploymentResults(deploymentId: string): Promise<DeploymentResults> {
