@@ -504,15 +504,14 @@ def _region_services(session: boto3.Session, region: str) -> list[str]:
 def _cloudfront_access(cloudfront, distributions: Optional[float]) -> dict[str, Any]:
     """Can this account create CloudFront distributions?
 
-    An account that already has distributions clearly can. Otherwise send a
-    CreateDistribution whose default behaviour points at an origin that does
-    not exist: it can never succeed, so nothing is created. An unverified
+    Send a CreateDistribution whose default behaviour points at an origin that
+    does not exist: it can never succeed, so nothing is created. An unverified
     account is refused with "must be verified"; any other refusal means AWS
     got past the account check to validating the request.
+
+    Existing distributions prove nothing on their own: AWS can keep serving
+    them while refusing to add new ones.
     """
-    if distributions:
-        return {"state": OK, "confirmed": True,
-                "detail": f"This account already serves {_fmt(distributions)} CloudFront distribution(s)."}
     try:
         response = cloudfront.create_distribution(DistributionConfig={
             "CallerReference": f"infragenie-access-check-{uuid.uuid4()}",
@@ -537,12 +536,25 @@ def _cloudfront_access(cloudfront, distributions: Optional[float]) -> dict[str, 
         if _error_code(exc) in ("AccessDenied", "AccessDeniedException", "UnauthorizedOperation"):
             return {"state": UNKNOWN, "confirmed": False, "aws_message": message,
                     "detail": "The connected role is not allowed to call CloudFront, so access could not be checked."}
+        if distributions:
+            return {"state": OK, "confirmed": True,
+                    "detail": f"No account restriction detected, and this account already serves "
+                              f"{_fmt(distributions)} CloudFront distribution(s)."}
         return {"state": OK, "confirmed": False,
                 "detail": "No account restriction detected: AWS accepted the account and only rejected Infra Genie's deliberately invalid check request."}
     dist_id = (response.get("Distribution") or {}).get("Id", "")
     logger.error("[READINESS] CloudFront access check unexpectedly created distribution %s", dist_id)
     return {"state": OK, "confirmed": True, "probe_distribution_id": dist_id,
             "detail": f"CloudFront is enabled. Note: the access check created disabled distribution {dist_id}; it costs nothing and can be deleted."}
+
+
+def check_cloudfront_access(env: dict[str, str]) -> dict[str, Any]:
+    """_cloudfront_access for the credentials of a worker's subprocess env."""
+    session = boto3.Session(aws_access_key_id=env["AWS_ACCESS_KEY_ID"],
+                            aws_secret_access_key=env["AWS_SECRET_ACCESS_KEY"],
+                            aws_session_token=env.get("AWS_SESSION_TOKEN") or None)
+    cloudfront = session.client("cloudfront", region_name=GLOBAL_REGION)
+    return _cloudfront_access(cloudfront, _distribution_count(cloudfront))
 
 
 def _role_exists(session: boto3.Session, role_name: str) -> bool:

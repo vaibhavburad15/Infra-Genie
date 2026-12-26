@@ -275,7 +275,8 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
         const canViewResult = ['deployed', 'success', 'apply_failed',
                                'application_deploy_failed', 'verification_failed',
                                'failed', 'rolling_back', 'rolled_back',
-                               'rollback_failed'].includes(dep.status);
+                               'rollback_failed'].includes(dep.status)
+                              || Boolean(dep.apply_started_at);
 
         return (
           <div key={dep.id} className="card overflow-hidden">

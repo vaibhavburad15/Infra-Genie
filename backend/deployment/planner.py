@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from core.config import settings
+from deployment.strategy import container_app
 
 logger = logging.getLogger(__name__)
 
@@ -1194,6 +1195,16 @@ async def generate_terraform_artifacts(
     )
 
 
+def live_resource_count(deployment_id: str | UUID) -> int:
+    """Number of AWS resources in a deployment's Terraform state (0 without one)."""
+    state = deployment_workspace(deployment_id) / "terraform" / "terraform.tfstate"
+    try:
+        resources = json.loads(state.read_text(encoding="utf-8")).get("resources") or []
+    except (OSError, ValueError):
+        return 0
+    return sum(len(r.get("instances") or []) for r in resources if r.get("mode") == "managed")
+
+
 def _force_aws_region(source: str, region: str) -> str:
     """Pin the generated AWS provider to the connected account's selected region."""
     provider_matches = list(re.finditer(r'provider\s+"aws"\s*\{', source, re.IGNORECASE))
@@ -1250,6 +1261,27 @@ def _dockerfile_from_artifact(value: Any) -> str | None:
         return None
     content = re.sub(r"^```(?:dockerfile|docker)?\s*", "", match.group(1).strip(), flags=re.IGNORECASE)
     return re.sub(r"\s*```$", "", content).strip() or None
+
+
+# Credentials the platform supplies in terraform.tfvars, never the model.
+_PLATFORM_OWNED_VARIABLES = frozenset({
+    "db_password", "database_password", "db_username", "database_username", "db_name",
+    "docdb_password", "docdb_username", "docdb_name",
+})
+
+
+def _existing_credentials(terraform_dir: Path) -> dict[str, Any]:
+    """Database credentials already in use by this deployment. Planning again
+    must keep them: a new password would modify the database that exists."""
+    tfvars = terraform_dir / "terraform.tfvars"
+    if not (terraform_dir / "terraform.tfstate").exists() or not tfvars.exists():
+        return {}
+    return {
+        name: json.loads(value)
+        for name, value in re.findall(
+            r'^(\w+)\s*=\s*(".*")\s*$', tfvars.read_text(encoding="utf-8"), re.MULTILINE)
+        if name in _PLATFORM_OWNED_VARIABLES
+    }
 
 
 def _terraform_variable_values(source: str, project_name: str, region: str,
@@ -1312,14 +1344,10 @@ def _terraform_variable_values(source: str, project_name: str, region: str,
     # Credentials are always supplied by the platform, even when generated
     # Terraform declares a default: a model-chosen default such as "admin" is
     # a reserved RDS master username, and a default password would be guessable.
-    platform_owned = {
-        "db_password", "database_password", "db_username", "database_username", "db_name",
-        "docdb_password", "docdb_username", "docdb_name",
-    }
     values: dict[str, Any] = {}
     for match in re.finditer(r'\bvariable\s+"([^"]+)"\s*\{(.*?)\n\}', source, re.DOTALL):
         name, body = match.group(1), match.group(2)
-        if re.search(r"\bdefault\s*=", body) and name not in platform_owned:
+        if re.search(r"\bdefault\s*=", body) and name not in _PLATFORM_OWNED_VARIABLES:
             continue
         if name in defaults and defaults[name] is not None:
             values[name] = defaults[name]
@@ -1418,11 +1446,8 @@ def _application_requirements(
          and (c.get("health_check") or {}).get("path")),
         "/",
     )
-    container_port = next(
-        (int(app["port"]) for app in applications
-         if isinstance(app, dict) and str(app.get("port") or "").isdigit()),
-        8000,
-    )
+    port = str(container_app(applications).get("port") or "")
+    container_port = int(port) if port.isdigit() else 8000
     return {
         "required_data_services": sorted(data_services),
         "required_outputs": required_outputs,
@@ -1653,6 +1678,10 @@ def generate_workspace(
     terraform_variables = _terraform_variable_values(
         terraform_source, project_name, region, discovery_result, name_prefix
     )
+    terraform_variables.update({
+        name: value for name, value in _existing_credentials(terraform_dir).items()
+        if name in terraform_variables
+    })
     tfvars_lines = [
         f"{name} = {json.dumps(value)}" for name, value in sorted(terraform_variables.items())
     ]
@@ -1947,9 +1976,11 @@ def run_terraform_plan(workspace: Path, env: dict[str, str]) -> TerraformPlanRes
         ) from exc
 
     resources = []
-    create = modify = destroy = replace = 0
+    create = modify = destroy = replace = unchanged = 0
     for item in plan.get("resource_changes") or []:
         actions = item.get("change", {}).get("actions") or []
+        if actions == ["no-op"] and item.get("mode") == "managed":
+            unchanged += 1
         if not actions or actions == ["no-op"] or actions == ["read"]:
             continue
         action_set = set(actions)
@@ -1979,6 +2010,7 @@ def run_terraform_plan(workspace: Path, env: dict[str, str]) -> TerraformPlanRes
         "modify": modify,
         "destroy": destroy,
         "replace": replace,
+        "unchanged": unchanged,  # already created; kept as they are
         "has_destructive_changes": bool(destroy or replace),
         "estimated_cost": None,
     }

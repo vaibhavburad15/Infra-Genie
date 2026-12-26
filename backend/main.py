@@ -571,6 +571,26 @@ async def create_deployment(payload: DeploymentCreate,
     if not account.discovery_result or not account.discovery_ran_at:
         raise HTTPException(409, "Run AWS Discovery for this account before planning.")
 
+    # A second deployment would build everything again next to what an
+    # unfinished one already created: continue that one or roll it back.
+    from deployment.planner import live_resource_count
+    others = (await db.execute(select(Deployment).where(
+        Deployment.project_id == project.id,
+        Deployment.cloud_account_id == account.id,
+        Deployment.environment == payload.environment,
+        Deployment.status.not_in([
+            DeploymentStatus.deployed, DeploymentStatus.success, DeploymentStatus.rolled_back]),
+    ).order_by(Deployment.created_at.desc()))).scalars().all()
+    for other in others:
+        count = await asyncio.to_thread(live_resource_count, other.id)
+        if count:
+            raise HTTPException(
+                409,
+                f"An unfinished deployment of this project ({str(other.id)[:8]}) already has {count} "
+                "resources in AWS. Continue that deployment to reuse them, or open its results and "
+                "roll it back, then create a new plan.",
+            )
+
     deployment = Deployment(
         project_id=project.id,
         user_id=current_user.id,
@@ -894,6 +914,28 @@ _ROLLBACK_STATUSES = {
     DeploymentStatus.rollback_failed,
 }
 _ROLLBACK_JOB_TIMEOUT = 3900
+# Statuses in which a worker may be busy with the deployment.
+_WORKING_STATUSES = {
+    DeploymentStatus.draft, DeploymentStatus.planning, DeploymentStatus.approved,
+    DeploymentStatus.applying, DeploymentStatus.infrastructure_ready,
+    DeploymentStatus.deploying_application, DeploymentStatus.verifying,
+}
+# Longer than any stage can run, so the worker must have stopped.
+_ABANDONED_AFTER = timedelta(hours=3)
+
+
+def _can_rollback(deployment: Deployment) -> bool:
+    from deployment.planner import live_resource_count
+
+    if deployment.status in _ROLLBACK_STATUSES:
+        return True
+    if deployment.status == DeploymentStatus.rolling_back:
+        return _rollback_stalled(deployment)
+    if deployment.status in _WORKING_STATUSES and (
+            datetime.utcnow() - (deployment.updated_at or datetime.min) < _ABANDONED_AFTER):
+        return False
+    # Re-planned, rejected or abandoned after an apply had created something.
+    return live_resource_count(deployment.id) > 0
 
 
 def _rollback_stalled(deployment: Deployment) -> bool:
@@ -940,10 +982,9 @@ async def rollback_deployment(
         raise HTTPException(404, "Deployment not found")
     await _require_deployment_admin(deployment, current_user, db, "roll back this deployment")
 
-    if deployment.status == DeploymentStatus.rolling_back:
-        if not await asyncio.to_thread(_rollback_stalled, deployment):
+    if not await asyncio.to_thread(_can_rollback, deployment):
+        if deployment.status == DeploymentStatus.rolling_back:
             return deployment
-    elif deployment.status not in _ROLLBACK_STATUSES:
         raise HTTPException(
             409,
             f"A deployment in '{deployment.status.value if deployment.status else 'unknown'}' "
@@ -1409,7 +1450,7 @@ async def get_deployment_results(
         # Plan summary for context
         "plan_summary": deployment.plan_summary,
         # Rollback
-        "can_rollback": deployment.status in _ROLLBACK_STATUSES or rollback_stalled,
+        "can_rollback": await asyncio.to_thread(_can_rollback, deployment),
         "rollback_stalled": rollback_stalled,
         "rollback": {k: v for k, v in (deployment.rollback_details or {}).items()
                      if k not in ("job_id", "requested_by")} or None,

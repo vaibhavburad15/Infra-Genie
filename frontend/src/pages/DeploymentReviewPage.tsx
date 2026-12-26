@@ -622,6 +622,12 @@ export default function DeploymentReviewPage({
               </div>
             ))}
           </div>
+          {!!summary.unchanged && (
+            <p className="mt-3 flex items-center gap-2 text-gray-600 text-sm">
+              <CheckCircle2 size={14} className="text-emerald-600 flex-shrink-0" />
+              {summary.unchanged} resources already created by this deployment are reused, not created again.
+            </p>
+          )}
         </div>
       )}
 

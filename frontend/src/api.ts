@@ -454,6 +454,8 @@ export interface DeploymentPlanSummary {
   modify: number;
   destroy: number;
   replace: number;
+  /** Already created by an earlier attempt and kept as they are. */
+  unchanged?: number;
   has_destructive_changes: boolean;
   estimated_cost?: number | null;
 }
@@ -493,6 +495,7 @@ export interface Deployment {
   deployment_outputs?: Record<string, unknown> | null;
   approved_at?: string | null;
   started_at?: string | null;
+  apply_started_at?: string | null;
   completed_at?: string | null;
   created_at: string;
   updated_at?: string | null;

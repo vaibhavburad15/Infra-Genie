@@ -322,6 +322,17 @@ def _is_static_frontend(static: Dict[str, Any]) -> bool:
     return not _has_dockerfile(static)
 
 
+def container_app(apps: Any) -> Dict[str, Any]:
+    """The discovered app that runs in the container (or on the server).
+
+    Discovery lists apps in any order. When there is a backend it is the one
+    to run: a frontend next to it is built to static files instead.
+    """
+    known = [a for a in apps or [] if isinstance(a, dict)]
+    return next((a for a in known if str(a.get("type") or "").lower() == "backend"),
+                known[0] if known else {})
+
+
 _FRONTEND_FRAMEWORKS = ("react", "vue", "angular", "svelte", "next", "nuxt")
 _BACKEND_FRAMEWORKS = ("fastapi", "flask", "django", "express", "nest", "koa", "fastify",
                        "spring", "rails", "laravel", "gin")

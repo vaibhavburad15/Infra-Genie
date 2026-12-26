@@ -14,6 +14,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from deployment.strategy import container_app
+
 logger = logging.getLogger(__name__)
 
 # ── Timeouts ─────────────────────────────────────────────────────────────────
@@ -658,7 +660,7 @@ def _select_dockerfile(source_dir: Path, apps: list, workspace: Path) -> tuple[P
     stack and by conventional directory names. Falls back to the generated
     workspace Dockerfile built from the repository root.
     """
-    primary = next((a for a in apps if isinstance(a, dict)), {}) or {}
+    primary = container_app(apps)
     tech = f"{primary.get('tech', '')} {primary.get('name', '')}".lower()
     app_type = str(primary.get("type") or "").lower()
     wants_python = any(t in tech for t in _PYTHON_TECH)
@@ -770,7 +772,8 @@ def _synthesize_dockerfile(
                 scripts = json.loads(manifest.read_text(encoding="utf-8")).get("scripts") or {}
             except (OSError, ValueError):
                 continue
-            if "start" not in scripts:
+            # `electron .` opens a desktop window; it is not a server.
+            if "start" not in scripts or re.search(r"\belectron\b", str(scripts["start"])):
                 continue
             bonus = 0 if manifest.parent.name.lower() in preferred else 1
             manifests.append((bonus, len(manifest.relative_to(source_dir).parts), manifest))

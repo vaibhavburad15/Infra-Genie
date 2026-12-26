@@ -1067,6 +1067,41 @@ def _terraform_user_message(exc: Any) -> str:
     return _kind_messages.get(kind, str(exc)[:12000])
 
 
+_S3_HOSTING_NOTE = (
+    "CloudFront is not available: AWS must verify this account before it can create CloudFront "
+    "resources. This plan serves the site from S3 website hosting and the API from the load "
+    "balancer, both over HTTP only (no HTTPS, no CDN). To get CloudFront, request access under "
+    "Cloud Accounts > Production readiness."
+)
+
+
+def _choose_static_hosting(db: Session, account: Any, strategy: Any, artifacts: dict,
+                           infra_profile: Optional[str]) -> dict:
+    """Switch the plan to S3 website hosting when it needs CloudFront and AWS
+    does not allow this account to create it. Returns the artifacts to use."""
+    import logging
+    from aws.readiness import ACTION_NEEDED, check_cloudfront_access
+    from deployment.planner import assume_role_environment
+
+    targets = {c.target.value for c in strategy.components}
+    if not ("s3_cloudfront" in targets or (infra_profile == "scalable" and "ecs_fargate" in targets)):
+        return artifacts
+    if not artifacts.get("static_hosting"):
+        env = assume_role_environment(account)
+        try:
+            access = check_cloudfront_access(env)
+        except Exception as exc:  # inconclusive: plan CloudFront as before
+            logging.getLogger(__name__).warning("[DEPLOYMENT] cloudfront_check_failed | %s", exc)
+            return artifacts
+        if account.readiness_result:  # keep the Cloud Accounts page in agreement
+            account.readiness_result = {**account.readiness_result, "cloudfront": access}
+        if access.get("state") == ACTION_NEEDED:
+            artifacts = {**artifacts, "static_hosting": "s3_website"}
+    if artifacts.get("static_hosting") == "s3_website":
+        strategy.limitations.append(_S3_HOSTING_NOTE)
+    return artifacts
+
+
 def task_plan_deployment(deployment_id: str) -> None:
     """Generate a Terraform workspace and run a read-only plan for user review.
 
@@ -1143,6 +1178,9 @@ def task_plan_deployment(deployment_id: str) -> None:
             deployment_plan=artifacts,
             infra_profile=project.infra_profile,
         )
+        # AWS refuses new CloudFront resources on unverified accounts. Find out
+        # now: discovering it during apply leaves a half-created deployment.
+        artifacts = _choose_static_hosting(db, account, strategy, artifacts, project.infra_profile)
         deployment.strategy_json = strategy.to_db_json()
         deployment.strategy_digest = strategy.strategy_digest
         db.commit()

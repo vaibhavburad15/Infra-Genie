@@ -28,7 +28,8 @@ Portable output (context["portable"]):
 Static hosting modes (context["static_hosting"]):
   * "cloudfront" (default) — private bucket behind CloudFront, HTTPS.
   * "s3_website" — public S3 website endpoint, HTTP only. For accounts where
-    AWS has not yet enabled CloudFront.
+    AWS has not yet enabled CloudFront, so the API gets no CloudFront
+    endpoint either (it is served from the load balancer over HTTP).
 
 Apply-time choices made for speed:
   * ECS service starts at desired_count = 0; the deploy step scales it to
@@ -1058,10 +1059,13 @@ def render_ecs_fargate(context: dict[str, Any]) -> Optional[dict[str, Any]]:
     net_hcl, net_specs, net = _network(context)
 
     site_hcl, site_specs, site_outputs, site_url = ("", [], {}, "")
+    # The listener below has replace_triggered_by: AWS refuses to delete a target
+    # group a listener still uses, so when the group has to be replaced (port
+    # change) the listener must go first.
     api_hcl, api_specs, api_url = "", [], "http://${aws_lb.app.dns_name}"
     if with_frontend:
         site_hcl, site_specs, site_outputs, site_url = _site_block(prefix, hosting, components, scalable)
-    if scalable or (with_frontend and hosting == STATIC_HOSTING_CLOUDFRONT):
+    if hosting == STATIC_HOSTING_CLOUDFRONT and (scalable or with_frontend):
         api_hcl, api_specs, api_url = _api_front(prefix, components)
 
     env_vars = [f'{{ name = "PORT", value = "{port}" }}']
@@ -1212,6 +1216,10 @@ resource "aws_lb_listener" "http" {{
   default_action {{
     type             = "forward"
     target_group_arn = aws_lb_target_group.app.arn
+  }}
+
+  lifecycle {{
+    replace_triggered_by = [aws_lb_target_group.app.id]
   }}
 }}
 
