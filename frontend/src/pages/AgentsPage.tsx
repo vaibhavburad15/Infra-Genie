@@ -22,7 +22,7 @@ import { listAgents, setAgentEnabled, type AgentInfo } from '@/api';
 
 const CATEGORY_META: Record<string, { label: string; tint: string; text: string }> = {
   analysis:   { label: 'Analysis',   tint: 'bg-primary-50', text: 'text-primary' },
-  artifacts:  { label: 'Artifacts',  tint: 'bg-accent-50', text: 'text-[#8b3d14]' },
+  artifacts:  { label: 'Artifacts',  tint: 'bg-accent-50', text: 'text-[#8b3d14] dark:text-accent-700' },
   operations: { label: 'Operations', tint: 'bg-emerald-50', text: 'text-emerald-700' },
 };
 

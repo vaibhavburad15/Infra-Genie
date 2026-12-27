@@ -81,7 +81,7 @@ function NavButton({
         expanded ? 'px-3' : 'justify-center px-0'
       } ${
         active
-          ? 'bg-primary text-white font-medium'
+          ? 'bg-nav-active text-white font-medium'
           : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
       }`}
     >
@@ -125,7 +125,7 @@ export default function Sidebar({
         {expanded ? (
           <>
             <div className="flex min-w-0 items-center gap-2.5">
-              <img src="/favicon.png" alt="" className="h-8 w-8 shrink-0 object-contain" />
+              <img src="/favicon.png" alt="" className="brand-logo h-8 w-8 shrink-0 object-contain" />
               <p className="truncate text-[17px] font-semibold tracking-tight">
                 <span className="text-primary">Infra</span>{' '}
                 <span className="text-accent">Genie</span>
@@ -150,7 +150,7 @@ export default function Sidebar({
             title="Expand sidebar"
             aria-label="Expand sidebar"
           >
-            <img src="/favicon.png" alt="Infra Genie" className="h-8 w-8 object-contain" />
+            <img src="/favicon.png" alt="Infra Genie" className="brand-logo h-8 w-8 object-contain" />
           </button>
         )}
       </div>
@@ -212,7 +212,7 @@ export default function Sidebar({
       <aside
         className={`${
           isOpen ? 'w-60' : 'w-[68px]'
-        } hidden h-dvh shrink-0 select-none border-r border-gray-200 bg-white transition-[width] duration-200 ease-out lg:block`}
+        } hidden h-dvh shrink-0 select-none border-r border-gray-200 bg-white dark:bg-canvas transition-[width] duration-200 ease-out lg:block`}
       >
         {renderPanel(isOpen, false)}
       </aside>
@@ -224,7 +224,7 @@ export default function Sidebar({
           onClick={onMobileClose}
         />
         <aside
-          className={`fixed inset-y-0 left-0 z-50 w-64 max-w-[85vw] select-none border-r border-gray-200 bg-white shadow-xl transition-transform duration-200 ease-out ${
+          className={`fixed inset-y-0 left-0 z-50 w-64 max-w-[85vw] select-none border-r border-gray-200 bg-white dark:bg-canvas shadow-xl transition-transform duration-200 ease-out ${
             mobileOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
           role="dialog"

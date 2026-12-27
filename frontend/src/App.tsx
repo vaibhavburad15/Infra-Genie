@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AuthProvider } from '@/context/AuthContext';
 import { useAuth } from '@/context/useAuth';
+import { useTheme } from '@/theme';
 import LoginPage from '@/pages/LoginPage';
 import RegisterPage from '@/pages/RegisterPage';
 import LandingPage from '@/pages/LandingPage';
@@ -107,6 +108,14 @@ function parseWorkspacePath(pathname: string): { page: Page; subPage: SubPageSta
 
 function AuthGate() {
   const { user, isLoading } = useAuth();
+  const theme = useTheme();
+
+  // Dark mode covers the signed-in workspace only; public pages have their own look.
+  useLayoutEffect(() => {
+    const inWorkspace = !!user || (isLoading && window.location.pathname.startsWith(WORKSPACE_PREFIX));
+    document.documentElement.classList.toggle('dark', theme === 'dark' && inWorkspace);
+  }, [theme, user, isLoading]);
+
   const getRouteFromPath = () => {
     const path = window.location.pathname;
     if (['/login', '/signin', '/sign-in'].includes(path)) return 'login';

@@ -398,7 +398,7 @@ export default function AWSConnectWizard({ onConnected, onCancel, resume = null 
                   aria-labelledby="aws-provider-label"
                   className="flex h-11 items-center gap-2.5 rounded-lg border border-gray-200 bg-gray-50 px-3.5 text-[15px] text-gray-700"
                 >
-                  <Cloud size={18} className="text-[#c2410c]" aria-hidden />
+                  <Cloud size={18} className="text-[#c2410c] dark:text-orange-700" aria-hidden />
                   <span className="font-medium">Amazon Web Services (AWS)</span>
                 </div>
               </div>

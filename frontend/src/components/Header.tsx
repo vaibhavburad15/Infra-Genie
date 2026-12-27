@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/useAuth';
 import type { UserRole } from '@/api';
+import { setTheme, useTheme } from '@/theme';
 import CommandPalette from './CommandPalette';
 
 const roleLabels: Record<UserRole, string> = {
@@ -50,7 +51,7 @@ export default function Header({
   const { user, logout } = useAuth();
   const [open, setOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [darkMode, setDarkMode] = useState(false);
+  const darkMode = useTheme() === 'dark';
   const dropRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -84,17 +85,7 @@ export default function Header({
   const roleBadge = user?.role ? roleBadgeColors[user.role] : roleBadgeColors['user'];
   const initials = getInitials(displayName);
 
-  const toggleDarkMode = () => {
-    setDarkMode((prev) => {
-      const next = !prev;
-      if (next) {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
-      return next;
-    });
-  };
+  const toggleDarkMode = () => setTheme(darkMode ? 'light' : 'dark');
 
   const handleLogout = () => {
     setOpen(false);
@@ -104,7 +95,7 @@ export default function Header({
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
   return (
-    <header className="flex h-16 shrink-0 items-center gap-3 border-b border-gray-200 bg-white px-4 sm:px-6">
+    <header className="flex h-16 shrink-0 items-center gap-3 border-b border-gray-200 bg-white dark:bg-canvas px-4 sm:px-6">
       {/* ── Left: mobile menu + breadcrumb ── */}
       <button
         onClick={onOpenMobileNav}
@@ -212,6 +203,7 @@ export default function Header({
 
                 <button
                   onClick={toggleDarkMode}
+                  aria-pressed={darkMode}
                   className="w-full text-left px-3 py-2 text-[13.5px] font-medium text-gray-700 hover:text-gray-900 hover:bg-gray-100/80 rounded-lg flex items-center justify-between cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-3">

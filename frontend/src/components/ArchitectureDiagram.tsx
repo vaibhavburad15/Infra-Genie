@@ -25,6 +25,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import type { ArchitectureGraph, ArchNode } from '@/api';
+import { useTheme } from '@/theme';
 
 // ── Node type → visual config ─────────────────────────────────────────────────
 
@@ -150,6 +151,7 @@ interface Props {
 }
 
 export default function ArchitectureDiagram({ graph }: Props) {
+  const theme = useTheme();
   const positions = useMemo(
     () => computeLayout(graph.nodes, graph.edges),
     [graph],
@@ -176,8 +178,8 @@ export default function ArchitectureDiagram({ graph }: Props) {
         source: e.source,
         target: e.target,
         label: e.label,
-        labelStyle: { fontSize: 10, fill: '#6b7280' },
-        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.85 },
+        labelStyle: { fontSize: 10, fill: 'var(--color-gray-500)' },
+        labelBgStyle: { fill: 'var(--color-surface)', fillOpacity: 0.85 },
         labelBgPadding: [4, 3] as [number, number],
         style: { stroke: '#94a3b8', strokeWidth: 1.5 },
         markerEnd: { type: MarkerType.ArrowClosed, color: '#94a3b8' },
@@ -216,20 +218,21 @@ export default function ArchitectureDiagram({ graph }: Props) {
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
           nodeTypes={nodeTypes}
+          colorMode={theme}
           fitView
           fitViewOptions={{ padding: 0.2 }}
           minZoom={0.3}
           maxZoom={2}
           proOptions={{ hideAttribution: true }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="#e5e7eb" />
+          <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="var(--color-gray-200)" />
           <Controls showInteractive={false} className="!shadow-none !border !border-gray-200 !rounded-lg" />
           <MiniMap
             nodeColor={n => {
               const type = (n.data as unknown as ArchNode).type;
               return (NODE_STYLES[type] || DEFAULT_STYLE).border;
             }}
-            maskColor="rgba(255,255,255,0.7)"
+            maskColor={theme === 'dark' ? 'rgba(15,16,18,0.7)' : 'rgba(255,255,255,0.7)'}
             className="!border !border-gray-200 !rounded-lg !shadow-none"
           />
         </ReactFlow>

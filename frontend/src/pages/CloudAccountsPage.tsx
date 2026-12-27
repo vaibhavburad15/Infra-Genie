@@ -623,7 +623,7 @@ function AccountCard({
         {/* Identity + actions */}
         <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-orange-100 bg-orange-50 text-[#c2410c]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-orange-100 bg-orange-50 text-[#c2410c] dark:text-orange-700">
               <Cloud size={20} strokeWidth={1.8} />
             </div>
             <div className="min-w-0">
