@@ -282,8 +282,8 @@ function Dashboard({ workspaceId }: { workspaceId: string }) {
       case 'agents': return <AgentsPage />;
       case 'monitoring': return <MonitoringPage />;
       case 'security': return <SecurityPage />;
-      case 'cost': return <CostPage />;
-      case 'insights': return <InsightsPage />;
+      case 'cost': return <CostPage onViewResults={openDeploymentResults} />;
+      case 'insights': return <InsightsPage onNavigate={handleNavigate} onViewResults={openDeploymentResults} />;
       case 'reports': return <ReportsPage />;
       case 'settings': return <SettingsPage />;
       case 'cloud-accounts': return <CloudAccountsPage />;

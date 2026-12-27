@@ -21,6 +21,8 @@ _STAGE_TITLES = {
     "app_deploy": "Application deployment failed",
     "verification": "Health verification failed",
 }
+# Titles that only name the step that failed, not the cause.
+GENERIC_TITLES = frozenset({*_STAGE_TITLES.values(), "Deployment failed"})
 
 
 def terraform_error_block(text: str) -> str:
@@ -102,7 +104,7 @@ def classify_failure(
 
     # ── AI model server ───────────────────────────────────────────────────────
     url = re.search(r"https?://[^\s,]+?(?=[.,]?\s|$)", text)
-    if kind == "llm_unavailable" or "LLM service" in text or "LLM at " in text:
+    if kind == "llm_unavailable" or re.search(r"LLM service|LLM at |LLM stream error", text):
         server = url.group(0) if url else "the configured LLM_BASE_URL"
         if "Could not connect" in text or "Could not reach" in text:
             return _failure(
@@ -132,6 +134,31 @@ def classify_failure(
                 "Restart vLLM with a larger --max-model-len (for example 32768).",
                 [retry], raw,
             )
+
+    # ── Container stopped right after starting ────────────────────────────────
+    stopped = re.search(r"stopped task: .*?\bexit (\d+)", raw)
+    if "CannotPullContainer" in raw:
+        return _failure(
+            stage, "AWS could not download the container image", text,
+            "Check that the image was pushed to ECR and that the service can reach it, then deploy again.",
+            [retry], raw,
+        )
+    if stopped:
+        code = int(stopped.group(1))
+        title, suggestion = {
+            127: ("The container's start command was not found",
+                  "The image starts a program that is not installed in it. Check the Dockerfile's CMD, "
+                  "then create a new plan."),
+            137: ("The container was stopped, most likely out of memory",
+                  "Give the task more memory or reduce what the app loads at startup, then create a new plan."),
+        }.get(code, ("The application stopped right after starting",
+                     "Read the container's logs in CloudWatch for the error. Missing environment variables "
+                     "are a common cause."))
+        return _failure(
+            stage, title,
+            f"The container exited with code {code} each time AWS started it, so the app never became healthy.",
+            suggestion, [retry], raw,
+        )
 
     # ── RDS engine version no longer offered ──────────────────────────────────
     version = re.search(r"Cannot find version ([\w.]+) for (\w+)", raw)

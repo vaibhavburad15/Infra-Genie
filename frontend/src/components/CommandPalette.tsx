@@ -96,16 +96,16 @@ export default function CommandPalette({
     {
       id: 'security',
       title: 'Security',
-      subtitle: 'Vulnerability scanning and compliance',
+      subtitle: 'Open ports, exposed databases and project checklists',
       category: 'Pages',
       icon: ShieldCheck,
       action: () => { onNavigate('security'); onClose(); },
-      keywords: ['vuln', 'cve', 'scan', 'compliance'],
+      keywords: ['scan', 'ports', 'firewall', 'risks', 'checklist'],
     },
     {
       id: 'cost',
       title: 'Cost Intelligence',
-      subtitle: 'Cloud spend analysis and optimization',
+      subtitle: 'Estimated monthly cost and leftover AWS resources',
       category: 'Pages',
       icon: DollarSign,
       action: () => { onNavigate('cost'); onClose(); },
@@ -114,11 +114,11 @@ export default function CommandPalette({
     {
       id: 'insights',
       title: 'AI Insights',
-      subtitle: 'AI-powered recommendations and optimization',
+      subtitle: 'What to do next, and why deployments failed',
       category: 'Pages',
       icon: Sparkles,
       action: () => { onNavigate('insights'); onClose(); },
-      keywords: ['recommendations', 'ai', 'optimization'],
+      keywords: ['recommendations', 'errors', 'failures', 'next steps', 'fix'],
     },
     {
       id: 'reports',

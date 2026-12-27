@@ -1195,14 +1195,24 @@ async def generate_terraform_artifacts(
     )
 
 
-def live_resource_count(deployment_id: str | UUID) -> int:
-    """Number of AWS resources in a deployment's Terraform state (0 without one)."""
+def state_resources(deployment_id: str | UUID) -> list[dict[str, Any]]:
+    """AWS resources in a deployment's Terraform state (none without one).
+
+    `attributes` holds secrets such as the database password: never return it
+    from the API.
+    """
     state = deployment_workspace(deployment_id) / "terraform" / "terraform.tfstate"
     try:
         resources = json.loads(state.read_text(encoding="utf-8")).get("resources") or []
     except (OSError, ValueError):
-        return 0
-    return sum(len(r.get("instances") or []) for r in resources if r.get("mode") == "managed")
+        return []
+    return [{"type": r.get("type") or "", "attributes": instance.get("attributes") or {}}
+            for r in resources if r.get("mode") == "managed" for instance in r.get("instances") or []]
+
+
+def live_resource_count(deployment_id: str | UUID) -> int:
+    """Number of AWS resources in a deployment's Terraform state (0 without one)."""
+    return len(state_resources(deployment_id))
 
 
 def _force_aws_region(source: str, region: str) -> str:

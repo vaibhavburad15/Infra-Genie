@@ -1577,6 +1577,153 @@ async def metrics_overview(current_user: User = Depends(require_user),
     }
 
 
+async def _connected_accounts(user: User, db: AsyncSession) -> List[CloudAccount]:
+    return list((await db.execute(select(CloudAccount).where(
+        CloudAccount.user_id == user.id, CloudAccount.status == CloudAccountStatus.connected,
+    ).order_by(CloudAccount.created_at.desc()))).scalars().all())
+
+
+def _account_summary(account: CloudAccount) -> dict:
+    # discovered_at comes from the scan itself; discovery_ran_at is stored in
+    # the database server's time zone.
+    return {"id": str(account.id), "account_id": _mask_account(account.account_id), "region": account.region,
+            "discovered_at": (account.discovery_result or {}).get("discovered_at")}
+
+
+@app.get("/api/security/overview", tags=["metrics"])
+async def security_overview(current_user: User = Depends(require_user),
+                            db: AsyncSession = Depends(get_db)):
+    """Problems found in the last AWS Discovery, and each project's AI checklist."""
+    from aws.posture import parse_checklist, security_findings
+
+    org = await resolve_current_org(current_user, db)
+    projects = (await db.execute(select(Project).where(Project.org_id == org.id)
+                                 .order_by(Project.created_at.desc()))).scalars().all()
+    accounts, findings = [], []
+    for account in await _connected_accounts(current_user, db):
+        summary = _account_summary(account)
+        accounts.append(summary)
+        findings += [{**f, "account_id": summary["account_id"], "region": account.region}
+                     for f in security_findings(account.discovery_result or {})]
+    return {
+        "accounts": accounts,
+        "findings": findings,
+        "projects": [
+            {"id": str(p.id), "name": p.name, **parse_checklist(p.deployment_plan["security"])}
+            for p in projects if (p.deployment_plan or {}).get("security")
+        ],
+    }
+
+
+@app.get("/api/cost/overview", tags=["metrics"])
+async def cost_overview(current_user: User = Depends(require_user),
+                        db: AsyncSession = Depends(get_db)):
+    """Estimated cost of each deployment, and AWS resources that may be left over."""
+    from deployment.cost_overview import billable_resources, deployment_state, seen_in_discovery
+    from deployment.planner import resource_name_prefix, state_resources
+
+    org = await resolve_current_org(current_user, db)
+    names = dict((await db.execute(select(Project.id, Project.name).where(Project.org_id == org.id))).all())
+    deployments = (await db.execute(select(Deployment).where(Deployment.org_id == org.id)
+                                    .order_by(Deployment.created_at.desc()))).scalars().all()
+    accounts = await _connected_accounts(current_user, db)
+    discoveries = {a.id: a.discovery_result for a in accounts}
+
+    rows, prefixes = [], {}
+    for d in deployments:
+        if d.project_id not in names:
+            continue
+        resources = await asyncio.to_thread(state_resources, d.id)
+        seen = seen_in_discovery(resources, discoveries.get(d.cloud_account_id), d.region, d.updated_at)
+        # Planning creates nothing, so only an apply or a rollback counts as busy.
+        busy = (d.status == DeploymentStatus.rolling_back
+                or (d.status in _WORKING_STATUSES and d.apply_started_at is not None
+                    and datetime.utcnow() - (d.updated_at or datetime.min) < _ABANDONED_AFTER))
+        estimate = (d.strategy_json or {}).get("cost_estimate") or {}
+        row = {
+            "id": str(d.id),
+            "project_id": str(d.project_id),
+            "project_name": names[d.project_id],
+            "environment": d.environment,
+            "region": d.region,
+            "status": d.status.value if d.status else None,
+            "state": deployment_state(
+                resources=len(resources), busy=busy, seen=seen,
+                live=d.status in (DeploymentStatus.deployed, DeploymentStatus.success)),
+            "resource_count": len(resources),
+            "monthly_usd_low": estimate.get("monthly_usd_low"),
+            "monthly_usd_high": estimate.get("monthly_usd_high"),
+            "assumptions": estimate.get("assumptions") or [],
+        }
+        rows.append(row)
+        prefixes[resource_name_prefix(names[d.project_id], d.id)] = row
+
+    # Newest plan waiting for approval, for projects with nothing in AWS.
+    taken = {r["project_id"] for r in rows if r["state"] in ("running", "in_progress", "leftover")}
+    for row in rows:
+        if (row["state"] == "none" and row["status"] in ("awaiting_approval", "approved")
+                and row["monthly_usd_high"] is not None and row["project_id"] not in taken):
+            row["state"] = "planned"
+            taken.add(row["project_id"])
+
+    def total(*states: str) -> dict:
+        chosen = [r for r in rows if r["state"] in states]
+        return {"count": len(chosen),
+                "low": round(sum(r["monthly_usd_low"] or 0 for r in chosen), 2),
+                "high": round(sum(r["monthly_usd_high"] or 0 for r in chosen), 2)}
+
+    return {
+        "totals": {"running": total("running", "in_progress"), "leftover": total("leftover")},
+        "deployments": [r for r in rows if r["state"] != "none"],
+        "accounts": [
+            {**_account_summary(a), "resources": billable_resources(a.discovery_result or {}, prefixes)}
+            for a in accounts
+        ],
+    }
+
+
+@app.get("/api/insights/overview", tags=["metrics"])
+async def insights_overview(current_user: User = Depends(require_user),
+                            db: AsyncSession = Depends(get_db)):
+    """What to do next, and why deployments failed. Uses saved data only."""
+    from aws import readiness
+    from core.models import AWSServiceRequest
+    from deployment.insights import failure_causes, next_steps
+
+    org = await resolve_current_org(current_user, db)
+    security = await security_overview(current_user, db)
+    cost = await cost_overview(current_user, db)
+    projects = (await db.execute(select(Project).where(Project.org_id == org.id))).scalars().all()
+    names = {p.id: p.name for p in projects}
+    deployments = [d for d in (await db.execute(
+        select(Deployment).where(Deployment.org_id == org.id).order_by(Deployment.created_at)
+    )).scalars().all() if d.project_id in names]
+    # Later rows replace earlier ones, leaving each project's newest deployment.
+    latest = {names[d.project_id]: (str(d.id), d.status.value if d.status else "") for d in deployments}
+
+    requested = set((await db.execute(select(AWSServiceRequest.cloud_account_id).where(
+        AWSServiceRequest.user_id == current_user.id,
+        AWSServiceRequest.requirement_key == "cloudfront_access",
+        AWSServiceRequest.status.in_(readiness.OPEN_STATUSES)))).scalars().all())
+    in_use = {d.cloud_account_id for d in deployments if d.status != DeploymentStatus.rolled_back}
+    blocked = [
+        _mask_account(a.account_id) for a in await _connected_accounts(current_user, db)
+        if a.id in in_use and a.id not in requested
+        and ((a.readiness_result or {}).get("cloudfront") or {}).get("state") == readiness.ACTION_NEEDED
+    ]
+
+    causes = await asyncio.to_thread(failure_causes, deployments, names)
+    steps = next_steps(causes=causes, latest=latest, security=security, cost=cost, projects=projects,
+                       cloudfront_blocked=blocked, now=datetime.utcnow())
+    return {
+        "steps": steps,
+        "causes": [{**{k: v for k, v in c.items() if k not in ("deployment_ids", "last_seen")},
+                    "deployment_id": c["deployment_ids"][0],
+                    "last_seen": c["last_seen"].isoformat() + "Z" if c["last_seen"] else None}
+                   for c in causes],
+    }
+
+
 # ── Log streaming ─────────────────────────────────────────────────────────────
 
 @app.get("/projects/{project_id}/logs", tags=["projects"])

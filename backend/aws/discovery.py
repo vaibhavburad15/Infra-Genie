@@ -326,6 +326,7 @@ class AWSDiscoveryService:
                     result = []
                     for r in rules:
                         cidrs = [c.get("CidrIp", "") for c in r.get("IpRanges", [])]
+                        cidrs += [c.get("CidrIpv6", "") for c in r.get("Ipv6Ranges", [])]
                         result.append({
                             "protocol":    r.get("IpProtocol", ""),
                             "from_port":   r.get("FromPort"),

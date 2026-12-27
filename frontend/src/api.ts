@@ -838,6 +838,117 @@ export async function getMetricsOverview(): Promise<MetricsOverview> {
   return request<MetricsOverview>('/metrics/overview');
 }
 
+// ── Security and cost overviews ───────────────────────────────────────────────
+
+export interface ScannedAccount {
+  id: string;
+  /** Partly masked AWS account number. */
+  account_id: string | null;
+  region: string;
+  discovered_at: string | null;
+}
+
+export type SecuritySeverity = 'critical' | 'high' | 'medium' | 'low';
+
+export interface SecurityFinding {
+  severity: SecuritySeverity;
+  title: string;
+  resource_type: string;
+  resource: string;
+  detail: string;
+  fix: string;
+  account_id: string | null;
+  region: string;
+}
+
+export interface SecurityChecklist {
+  id: string;
+  name: string;
+  sections: Array<{ title: string; items: string[] }>;
+  /** Set instead of sections when the AI answered in free text. */
+  text: string | null;
+  error: string | null;
+}
+
+export interface SecurityOverview {
+  accounts: ScannedAccount[];
+  findings: SecurityFinding[];
+  projects: SecurityChecklist[];
+}
+
+export async function getSecurityOverview(): Promise<SecurityOverview> {
+  return request<SecurityOverview>('/api/security/overview');
+}
+
+export interface CostTotal { count: number; low: number; high: number }
+
+export interface CostDeployment {
+  id: string;
+  project_id: string;
+  project_name: string;
+  environment: string | null;
+  region: string | null;
+  status: string | null;
+  /** gone: still in our records, but the last AWS scan does not see it. */
+  state: 'running' | 'in_progress' | 'leftover' | 'gone' | 'planned';
+  resource_count: number;
+  monthly_usd_low: number | null;
+  monthly_usd_high: number | null;
+  assumptions: string[];
+}
+
+export interface BilledResource {
+  type: string;
+  name: string;
+  detail: string;
+  note: string;
+  deployment_id: string | null;
+  project_name: string | null;
+  leftover: boolean;
+}
+
+export interface CostOverview {
+  totals: { running: CostTotal; leftover: CostTotal };
+  deployments: CostDeployment[];
+  accounts: Array<ScannedAccount & { resources: BilledResource[] }>;
+}
+
+export async function getCostOverview(): Promise<CostOverview> {
+  return request<CostOverview>('/api/cost/overview');
+}
+
+export interface InsightStep {
+  priority: 'now' | 'soon' | 'later';
+  title: string;
+  detail: string;
+  /** Button label; opens the deployment when deployment_id is set, else the page. */
+  action: string;
+  page: 'deployments' | 'security' | 'cost' | 'cloud-accounts' | 'projects';
+  deployment_id: string | null;
+}
+
+export interface FailureCause {
+  title: string;
+  reason: string;
+  fix: string;
+  count: number;
+  projects: string[];
+  /** A newer deployment got beyond the step that failed. */
+  passed: boolean;
+  /** Newest deployment that failed this way. */
+  deployment_id: string;
+  last_seen: string | null;
+}
+
+export interface InsightsOverview {
+  steps: InsightStep[];
+  causes: FailureCause[];
+}
+
+export async function getInsightsOverview(): Promise<InsightsOverview> {
+  return request<InsightsOverview>('/api/insights/overview');
+}
+
 // ── Organization management ───────────────────────────────────────────────────
 
 export async function listOrgs(): Promise<Organization[]> {
