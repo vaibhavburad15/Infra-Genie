@@ -1,81 +1,46 @@
-import { LOGIN_URL, REGISTER_URL, navigateToLogin, navigateToRegister } from '../config';
-import { scrollToId } from '../lib/scroll';
+import lamp from '../art/lamp.webp';
+import { LOGIN_URL, REGISTER_URL } from '../lib/navigation';
+import AppLink from './AppLink';
+import TornEdge from './TornEdge';
 
-const NAV = [
-  { label: 'Features', id: 'features' },
-  { label: 'Agent Mesh', id: 'agents' },
-  { label: 'Product', id: 'product' },
-  { label: 'How It Works', id: 'how-it-works' },
-  { label: 'Architecture', id: 'architecture' },
+const LINKS = [
+  { label: 'What it writes', href: '#agents' },
+  { label: 'The plan', href: '#plan' },
+  { label: 'How it works', href: '#how' },
+  { label: 'Security', href: '#keys' },
+  { label: 'Where it runs', href: '#runs' },
+  { label: 'Questions', href: '#questions' },
 ];
 
 export default function Footer() {
   return (
-    <footer data-testid="footer-section" className="border-t border-white/[0.07] bg-ink-950">
-      <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-12">
-        <div className="grid gap-12 lg:grid-cols-12">
-          <div className="lg:col-span-5">
-            <div className="flex items-center gap-3">
-              <span className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-xl bg-white p-1">
-                <img src="/favicon.png" alt="Infra Genie logo" className="h-full w-full object-contain" />
-              </span>
-              <span className="font-display text-xl font-bold tracking-tight text-slate-50">
-                Infra<span className="text-copper-400"> Genie</span>
-              </span>
-            </div>
-            <p className="mt-5 max-w-sm text-sm leading-relaxed text-slate-400">
-              From source code to production infrastructure — analyzed, generated, deployed and
-              monitored by ten specialized AI agents.
-            </p>
-           
-          </div>
-
-          <div className="lg:col-span-3">
-            <h3 className="font-mono text-[11px] uppercase tracking-[0.22em] text-slate-500">Product</h3>
-            <ul className="mt-5 space-y-3">
-              {NAV.map((n) => (
-                <li key={n.id}>
-                  <button
-                    data-testid={`footer-link-${n.id}`}
-                    onClick={() => scrollToId(n.id)}
-                    className="text-sm text-slate-400 transition-colors hover:text-copper-300"
-                  >
-                    {n.label}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="lg:col-span-4">
-            <h3 className="font-mono text-[11px] uppercase tracking-[0.22em] text-slate-500">Platform</h3>
-            <ul className="mt-5 space-y-3">
-              <li>
-                <a data-testid="footer-login-link" href={LOGIN_URL} onClick={(event) => { event.preventDefault(); navigateToLogin(); }} className="text-sm text-slate-400 transition-colors hover:text-copper-300">
-                  Log in
-                </a>
-              </li>
-              <li>
-                <a data-testid="footer-register-link" href={REGISTER_URL} onClick={(event) => { event.preventDefault(); navigateToRegister(); }} className="text-sm text-slate-400 transition-colors hover:text-copper-300">
-                  Create an account
-                </a>
-              </li>
-            </ul>
-            <p className="mt-8 text-xs leading-relaxed text-slate-600">
-              AI-generated infrastructure should always be reviewed before production use. Validate
-              plans, policies and costs before applying.
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-14 flex flex-col items-center justify-between gap-4 border-t border-white/[0.06] pt-8 sm:flex-row">
-          <p className="text-xs text-slate-600">© 2026 Infra Genie. All rights reserved.</p>
-          <p className="font-mono text-[11px] tracking-wider text-slate-600">
-            CODE → CLOUD · ON AUTOPILOT
+    <footer className="end">
+      <TornEdge side="top" color="navy" seed={8906} />
+      <div className="wrap">
+        <div className="ask">
+          <h2>So, what will you deploy?</h2>
+          <p>Bring a repo. See the plan. Decide after that.</p>
+          <p className="acts">
+            <AppLink className="cta" href={REGISTER_URL}>
+              Start a project
+            </AppLink>
+            <AppLink className="link" href={LOGIN_URL}>
+              Sign in
+            </AppLink>
           </p>
         </div>
+        <img src={lamp} alt="" width={1500} height={1000} loading="lazy" />
+        <nav aria-label="Footer">
+          {LINKS.map((l) => (
+            <a key={l.href} href={l.href}>
+              {l.label}
+            </a>
+          ))}
+        </nav>
       </div>
+      <p className="word">
+        <span>Infra</span> <span>Genie</span>
+      </p>
     </footer>
   );
 }
-

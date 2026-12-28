@@ -1,70 +1,93 @@
-import { FolderGit2, Play, Radar, ScanSearch } from 'lucide-react';
-import { Reveal, SectionHeading } from './Reveal';
+import { useRef, useState } from 'react';
+import container from '../art/container.webp';
+import { STOPS } from '../content';
+import { clamp } from '../lib/math';
+import { useScrollScene } from '../lib/useScrollScene';
 
-const STEPS = [
-  {
-    n: '01',
-    icon: FolderGit2,
-    title: 'Ingest',
-    body: 'Drop a ZIP archive or paste a GitHub repository URL. That is the entire setup.',
-  },
-  {
-    n: '02',
-    icon: ScanSearch,
-    title: 'Analyze',
-    body: 'Agents map your services, ports, dependencies and runtime requirements in parallel.',
-  },
-  {
-    n: '03',
-    icon: Play,
-    title: 'Generate & approve',
-    body: 'Review the Dockerfiles, manifests, Terraform and pipelines. Approve with one click.',
-  },
-  {
-    n: '04',
-    icon: Radar,
-    title: 'Deploy & monitor',
-    body: 'Infrastructure provisions, your app ships, and health, logs and costs stream into the dashboard.',
-  },
-];
+const WIDTH = 1200;
+const HEIGHT = 560;
+const MIDDLE = 285;
+
+/** The infinity loop from the logo: a point on the road for t in 0 to 1. */
+function roadAt(t: number): [number, number] {
+  const a = t * Math.PI * 2 + Math.PI / 2;
+  const k = 1 + Math.sin(a) ** 2;
+  return [WIDTH / 2 + (455 * Math.cos(a)) / k, MIDDLE + (600 * Math.sin(a) * Math.cos(a)) / k];
+}
+
+const ROAD = `${Array.from({ length: 181 }, (_, i) => {
+  const [x, y] = roadAt(i / 180);
+  return `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
+}).join('')}Z`;
+
+const MARKERS = STOPS.map((s) => {
+  const [x, y] = roadAt(s.at);
+  const loopCentre = x < WIDTH / 2 ? 345 : 855;
+  return { name: s.name, x, y, labelX: x + (loopCentre - x) * s.inset, labelY: y + (MIDDLE - y) * 0.52 + 12 };
+});
 
 export default function HowItWorks() {
-  return (
-    <section id="how-it-works" data-testid="how-it-works-section" className="relative py-24 lg:py-36">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-12">
-        <SectionHeading
-          chapter="CHAPTER 04"
-          eyebrow="The Flow"
-          title={
-            <>
-              Repository to running cluster in{' '}
-              <span className="text-copper-400">four moves</span>
-            </>
-          }
-        />
+  const section = useRef<HTMLElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const road = useRef<SVGSVGElement>(null);
+  const truck = useRef<HTMLImageElement>(null);
+  const fit = useRef({ x: 0, y: 0, scale: 1 });
+  const [stop, setStop] = useState(0);
 
-        <div className="relative mt-16">
-          <div
-            className="pointer-events-none absolute left-0 right-0 top-[52px] hidden h-px bg-gradient-to-r from-transparent via-copper-500/40 to-transparent lg:block"
-            aria-hidden="true"
-          />
-          <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-4">
-            {STEPS.map((s, i) => (
-              <Reveal key={s.n} delay={i * 0.12}>
-                <div data-testid={`step-card-${s.n}`} className="group relative">
-                  <div className="relative z-10 flex h-[104px] flex-col items-start gap-3">
-                    <span className="font-mono text-xs tracking-[0.25em] text-slate-600">{s.n}</span>
-                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-copper-500/30 bg-ink-900 text-copper-400 shadow-[0_0_30px_rgba(201,105,42,0.15)] transition-all duration-500 group-hover:scale-110 group-hover:border-copper-400 group-hover:shadow-[0_0_45px_rgba(201,105,42,0.35)]">
-                      <s.icon size={22} />
-                    </div>
-                  </div>
-                  <h3 className="mt-4 font-display text-xl font-bold text-slate-50">{s.title}</h3>
-                  <p className="mt-2 max-w-xs text-sm leading-relaxed text-slate-400">{s.body}</p>
-                </div>
-              </Reveal>
+  useScrollScene(section, {
+    measure: () => {
+      if (!road.current || !box.current) return;
+      const r = road.current.getBoundingClientRect();
+      const b = box.current.getBoundingClientRect();
+      const scale = Math.min(r.width / WIDTH, r.height / HEIGHT);
+      fit.current = {
+        scale,
+        x: r.left - b.left + (r.width - WIDTH * scale) / 2,
+        y: r.top - b.top + (r.height - HEIGHT * scale) / 2,
+      };
+    },
+    draw: ({ progress }) => {
+      const img = truck.current;
+      if (!img) return;
+      const t = STOPS[0].at - 0.03 + progress * 0.93;
+      const [x, y] = roadAt(t);
+      const lean = clamp((roadAt(t + 0.01)[0] - x) / 20, -1, 1) * 5;
+      const { x: left, y: top, scale } = fit.current;
+      img.style.transform = `translate3d(${left + x * scale - img.offsetWidth / 2}px, ${top + y * scale - img.offsetHeight * 0.66}px, 0) rotate(${lean.toFixed(1)}deg)`;
+      setStop(Math.max(0, STOPS.findLastIndex((s) => t >= s.at - 0.045)));
+    },
+  });
+
+  return (
+    <section className="loop" id="how" ref={section}>
+      <div className="stage">
+        <h2>From repo to running, and round again</h2>
+        <div className="road" ref={box} aria-hidden="true">
+          <svg ref={road} viewBox={`0 0 ${WIDTH} ${HEIGHT}`}>
+            <g fill="none" strokeLinejoin="round">
+              <path d={ROAD} stroke="var(--navy)" strokeWidth="92" />
+              <path d={ROAD} stroke="#bd6b38" strokeWidth="60" />
+              <path d={ROAD} stroke="var(--sheet)" strokeWidth="5" strokeDasharray="26 22" />
+            </g>
+            {MARKERS.map((m, i) => (
+              <g key={m.name}>
+                <circle cx={m.x} cy={m.y} r="19" fill={i <= stop ? 'var(--navy)' : 'var(--sheet)'} stroke="var(--navy)" strokeWidth="7" />
+                <text x={m.labelX} y={m.labelY} className={i === stop ? 'on' : undefined}>
+                  {m.name}
+                </text>
+              </g>
             ))}
-          </div>
+          </svg>
+          <img className="truck" ref={truck} src={container} alt="" width={1200} height={800} />
         </div>
+        <ol className="stops">
+          {STOPS.map((s, i) => (
+            <li key={s.name} className={i === stop ? 'on' : undefined}>
+              <b>{s.name}</b>
+              {s.description}
+            </li>
+          ))}
+        </ol>
       </div>
     </section>
   );

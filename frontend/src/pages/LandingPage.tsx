@@ -1,69 +1,49 @@
-import { useEffect, useState } from 'react';
-import Lenis from 'lenis';
-import Navbar from '@/landing/components/Navbar';
-import Hero from '@/landing/components/Hero';
-import Marquee from '@/landing/components/Marquee';
-import Problem from '@/landing/components/Problem';
-import Features from '@/landing/components/Features';
+import { useEffect } from 'react';
+import '@/landing/landing.css';
 import Agents from '@/landing/components/Agents';
-import ProductShowcase from '@/landing/components/ProductShowcase';
-import HowItWorks from '@/landing/components/HowItWorks';
-import Architecture from '@/landing/components/Architecture';
-import FinalCTA from '@/landing/components/FinalCTA';
 import Footer from '@/landing/components/Footer';
-
-declare global {
-  interface Window {
-    __lenis?: Lenis;
-  }
-}
+import Hero from '@/landing/components/Hero';
+import HowItWorks from '@/landing/components/HowItWorks';
+import Keys from '@/landing/components/Keys';
+import Navbar from '@/landing/components/Navbar';
+import Questions from '@/landing/components/Questions';
+import Runs from '@/landing/components/Runs';
+import SamplePlan from '@/landing/components/SamplePlan';
+import Wishes from '@/landing/components/Wishes';
+import { useReducedMotion } from '@/landing/lib/useReducedMotion';
+import { LiveContext } from '@/landing/lib/useScrollScene';
 
 export default function LandingPage() {
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    const saved = localStorage.getItem('landing-theme');
-    if (saved === 'dark' || saved === 'light') return saved;
-    return 'dark';
-  });
+  const live = !useReducedMotion();
 
-  const isLight = theme === 'light';
-
+  // The page renders after load, so the browser can't honour a #section link itself.
   useEffect(() => {
-    localStorage.setItem('landing-theme', theme);
-  }, [theme]);
-
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const lenis = new Lenis({ duration: 1.15, smoothWheel: true });
-    window.__lenis = lenis;
-    let raf = 0;
-    const loop = (time: number) => {
-      lenis.raf(time);
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => {
-      cancelAnimationFrame(raf);
-      lenis.destroy();
-      window.__lenis = undefined;
-    };
+    const id = window.location.hash.slice(1);
+    if (!id) return;
+    const frame = requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: 'instant' }));
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   return (
-    <div className={`landing-page ${isLight ? 'landing-light' : 'landing-dark'} relative min-h-screen bg-ink-950 font-body text-slate-100 antialiased`}>
-      <div className="noise-overlay" aria-hidden="true" />
-      <Navbar theme={theme} onToggleTheme={() => setTheme(isLight ? 'dark' : 'light')} />
-      <main>
-        <Hero theme={theme} />
-        <Marquee />
-        <Problem />
-        <Features />
-        <Agents />
-        <ProductShowcase />
-        <HowItWorks />
-        <Architecture />
-        <FinalCTA />
-      </main>
-      <Footer />
-    </div>
+    // Remount when the motion preference changes, so no scroll-driven styles are left behind.
+    <LiveContext value={live} key={live ? 'live' : 'still'}>
+      <div className={live ? 'ig-landing live' : 'ig-landing'}>
+        <a className="skip" href="#main">
+          Skip to content
+        </a>
+        <Navbar />
+        <main id="main">
+          <Hero />
+          <Wishes />
+          <Agents />
+          <SamplePlan />
+          <HowItWorks />
+          <Keys />
+          <Runs />
+          <Questions />
+        </main>
+        <Footer />
+      </div>
+    </LiveContext>
   );
 }

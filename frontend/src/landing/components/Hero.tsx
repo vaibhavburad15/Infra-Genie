@@ -1,131 +1,110 @@
-import { lazy, Suspense } from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, ChevronDown, GitBranch } from 'lucide-react';
-import TerminalWidget from './TerminalWidget';
-import { REGISTER_URL, navigateToRegister } from '../config';
-import { scrollToId } from '../lib/scroll';
+import { useRef } from 'react';
+import cloudBack from '../art/cloudback.webp';
+import containers from '../art/containers.webp';
+import genie from '../art/genie.webp';
+import lamp from '../art/lamp.webp';
+import rack from '../art/rack.webp';
+import { ease, span } from '../lib/math';
+import { REGISTER_URL } from '../lib/navigation';
+import { tearDown } from '../lib/paper';
+import { useScrollScene } from '../lib/useScrollScene';
+import AppLink from './AppLink';
+import TornEdge from './TornEdge';
 
-const HeroScene = lazy(() => import('./HeroScene'));
+const EDGE = tearDown(7717);
+const LINES = ['It reads the repo.', 'It writes the files.', 'Then it waits for you.'];
 
-const HEADLINE = [
-  { text: 'Push code.', accent: false },
-  { text: 'Get production', accent: false },
-  { text: 'infrastructure.', accent: true },
-];
+/** Scrolling flies the visitor into the genie's cloud, where the three lines appear. */
+export default function Hero() {
+  const section = useRef<HTMLElement>(null);
+  const field = useRef<HTMLDivElement>(null);
+  const scene = useRef<HTMLDivElement>(null);
+  const backCloud = useRef<HTMLImageElement>(null);
+  const lampImg = useRef<HTMLImageElement>(null);
+  const lead = useRef<HTMLDivElement>(null);
+  const inside = useRef<HTMLDivElement>(null);
+  const lines = useRef<(HTMLSpanElement | null)[]>([]);
 
-const STACK_CHIPS = ['Docker', 'Kubernetes', 'Terraform', 'GitHub Actions', 'AWS', 'Prometheus'];
+  useScrollScene(section, {
+    draw: ({ progress: p, view }) => {
+      if (!field.current || !scene.current || !backCloud.current || !lampImg.current || !lead.current || !inside.current) return;
+      const zoom = ease(span(p, 0.02, 0.56));
+      const sideBySide = view.width > 900;
 
-function MaskedLine({ text, accent, index }: { text: string; accent: boolean; index: number }) {
-  const reduce = useReducedMotion();
-  return (
-    <span className="block overflow-hidden pb-1">
-      <motion.span
-        className={`block font-display font-extrabold leading-[1.02] tracking-tight ${
-          accent
-            ? 'bg-gradient-to-r from-copper-300 via-copper-400 to-copper-500 bg-clip-text text-transparent'
-            : 'text-slate-50'
-        }`}
-        initial={{ y: reduce ? 0 : '112%', opacity: reduce ? 0 : 1 }}
-        animate={{ y: 0, opacity: 1 }}
-        transition={{ duration: 1, delay: 0.35 + index * 0.14, ease: [0.22, 1, 0.36, 1] }}
-      >
-        {text}
-      </motion.span>
-    </span>
-  );
-}
+      scene.current.style.transform = `translate3d(${-zoom * view.width * 0.13}px, ${zoom * view.height * 0.1}px, 0) scale(${1 + zoom * zoom * 6.5})`;
+      lampImg.current.style.transform = `translateY(${zoom * 60}%) rotate(${zoom * -9}deg)`;
+      backCloud.current.style.translate = `${zoom * 22}% 0`;
 
-export default function Hero({ theme }: { theme: 'dark' | 'light' }) {
-  const reduce = useReducedMotion();
-  const fade = (delay: number) => ({
-    initial: { opacity: 0, y: reduce ? 0 : 24 },
-    animate: { opacity: 1, y: 0 },
-    transition: { duration: 0.9, delay, ease: [0.22, 1, 0.36, 1] as const },
+      field.current.style.transformOrigin = sideBySide ? '0 0' : '50% 0';
+      field.current.style.transform = sideBySide
+        ? `translateX(${-zoom * 47}vw) scaleX(${1 + zoom * 0.95})`
+        : `translateY(${-zoom * 40}vh) scaleY(${1 + zoom * 1.6})`;
+
+      lead.current.style.transform = `translateY(${-span(p, 0, 0.3) * 34}vh)`;
+      lead.current.style.opacity = String(1 - span(p, 0.1, 0.26));
+      lead.current.style.visibility = p > 0.27 ? 'hidden' : 'visible';
+
+      const white = span(p, 0.4, 0.55);
+      inside.current.style.opacity = String(white);
+      inside.current.style.visibility = white > 0 ? 'visible' : 'hidden';
+      lines.current.forEach((line, i) => {
+        if (!line) return;
+        const shown = ease(span(p, 0.54 + i * 0.1, 0.64 + i * 0.1));
+        line.style.opacity = String(shown);
+        line.style.transform = `translateY(${(1 - shown) * 0.35}em)`;
+      });
+    },
   });
 
   return (
-    <section data-testid="hero-section" className="relative flex min-h-screen items-center overflow-hidden">
-      <Suspense fallback={<div className="absolute inset-0 bg-ink-950" />}>
-        <HeroScene theme={theme} />
-      </Suspense>
-      <div className="blueprint-grid pointer-events-none absolute inset-0" aria-hidden="true" />
-
-      <div className="relative z-10 mx-auto w-full max-w-7xl px-4 pb-28 pt-36 sm:px-6 lg:px-12 lg:pt-40">
-        <div className="max-w-3xl">
-          
-
-          <h1 className="mt-7 text-5xl sm:text-6xl lg:text-[5.4rem]">
-            {HEADLINE.map((l, i) => (
-              <MaskedLine key={l.text} text={l.text} accent={l.accent} index={i} />
-            ))}
-          </h1>
-
-          <motion.p {...fade(0.85)} className="mt-7 max-w-xl text-base leading-relaxed text-slate-400 sm:text-lg">
-            Upload a ZIP or connect a GitHub repo. Ten specialized AI agents read your stack and
-            write the Dockerfiles, Kubernetes manifests, Terraform and CI/CD pipelines it needs —
-            then deploy, monitor and optimize it.
-          </motion.p>
-
-          <motion.div {...fade(1)} className="mt-9 flex flex-wrap items-center gap-4">
-            <a
-              data-testid="hero-cta-primary"
-              href={REGISTER_URL}
-              className="group flex items-center gap-2 rounded-xl bg-gradient-to-r from-copper-600 to-copper-500 px-7 py-4 font-display text-base font-bold text-white shadow-[0_12px_45px_rgba(201,105,42,0.4)] transition-all duration-300 hover:scale-[1.03] hover:shadow-[0_16px_60px_rgba(201,105,42,0.6)]"
-            >
-              Deploy Your First Repo
-              <ArrowRight size={18} className="transition-transform duration-300 group-hover:translate-x-1" />
-            </a>
-            <button
-              data-testid="hero-cta-secondary"
-              onClick={() => scrollToId('architecture')}
-              className="rounded-xl border border-white/15 bg-white/[0.03] px-7 py-4 font-display text-base font-bold text-slate-200 backdrop-blur transition-all duration-300 hover:border-copper-500/50 hover:bg-white/[0.06] hover:text-white"
-            >
-              Explore the Architecture
-            </button>
-          </motion.div>
-
-          <motion.div {...fade(1.15)} className="mt-12">
-            <p className="font-mono text-[11px] uppercase tracking-[0.22em] text-slate-500">
-              Generates production artifacts for
+    <section className="hero" id="top" ref={section}>
+      <div className="stage">
+        <div className="field" ref={field} aria-hidden="true">
+          <svg className="edge" viewBox="0 0 40 1000" preserveAspectRatio="none">
+            <path fill="#fdfcf8" d={EDGE.fibre} />
+            <path fill="var(--brown)" d={EDGE.sheet} />
+          </svg>
+          <TornEdge side="top" color="brown" seed={4021} />
+        </div>
+        <div className="scene" ref={scene} aria-hidden="true">
+          <img className="s-back" ref={backCloud} src={cloudBack} alt="" width={1500} height={900} />
+          <img className="s-rack" src={rack} alt="" width={900} height={1300} />
+          <img className="s-box" src={containers} alt="" width={1400} height={1100} />
+          <img className="s-genie" src={genie} alt="" width={1500} height={1500} />
+          <img className="s-lamp" ref={lampImg} src={lamp} alt="" width={1500} height={1000} />
+        </div>
+        <div className="lead" ref={lead}>
+          <h1>Your wish is my deployment.</h1>
+          <div className="pitch">
+            <p>
+              Infra Genie reads your code, writes the Dockerfile, Terraform and pipeline it needs, and deploys it to
+              your own AWS account. Nothing is created until you approve the plan.
             </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {STACK_CHIPS.map((s) => (
-                <span
-                  key={s}
-                  className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-slate-300"
-                >
-                  {s === 'GitHub Actions' && <GitBranch size={11} className="text-slate-400" />}
-                  {s}
-                </span>
-              ))}
-            </div>
-          </motion.div>
+            <p className="acts">
+              <AppLink className="cta" href={REGISTER_URL}>
+                Start a project
+              </AppLink>
+              <a className="link" href="#plan">
+                Try a sample plan
+              </a>
+            </p>
+          </div>
+        </div>
+        <div className="inside" ref={inside}>
+          <p>
+            {LINES.map((line, i) => (
+              <span
+                key={line}
+                ref={(el) => {
+                  lines.current[i] = el;
+                }}
+              >
+                {line}{' '}
+              </span>
+            ))}
+          </p>
         </div>
       </div>
-
-      <motion.div
-        initial={{ opacity: 0, y: reduce ? 0 : 30 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 1, delay: 1.3 }}
-        className="absolute bottom-24 right-12 z-10 hidden xl:block"
-      >
-        <TerminalWidget />
-      </motion.div>
-
-      <motion.button
-        data-testid="hero-scroll-indicator"
-        onClick={() => scrollToId('problem')}
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 1.8, duration: 1 }}
-        className="absolute bottom-8 left-1/2 z-10 -translate-x-1/2 text-slate-500 transition-colors hover:text-copper-300"
-        aria-label="Scroll to content"
-      >
-        <ChevronDown size={22} className="animate-bounce" />
-      </motion.button>
     </section>
   );
 }
-
-
-
