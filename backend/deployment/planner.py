@@ -9,6 +9,8 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -2071,6 +2073,66 @@ def _managed_resources(terraform_dir: Path, env: dict[str, str]) -> list[str]:
     ]
 
 
+# Copy of the state from before a rollback: the only record of what existed
+# once terraform destroy has emptied the state itself.
+_ROLLBACK_INVENTORY = "rollback-inventory.tfstate"
+
+# AWS is still finishing an earlier delete, or the connection dropped: the same
+# destroy succeeds later, so it is worth waiting for.
+_RETRYABLE_DESTROY = re.compile(
+    r"already being deleted|no such host|request send failed|dial tcp|connection reset"
+    r"|forcibly closed|TLS handshake timeout|i/o timeout",
+    re.IGNORECASE,
+)
+_DESTROY_BUDGET = 3000  # seconds, all attempts together
+_DESTROY_RETRY_DELAY = 30
+
+
+def _save_rollback_inventory(terraform_dir: Path) -> None:
+    """Record the state's resources, keeping those an earlier attempt recorded."""
+    state = json.loads((terraform_dir / "terraform.tfstate").read_text(encoding="utf-8"))
+    inventory = terraform_dir / _ROLLBACK_INVENTORY
+    if inventory.exists():
+        def key(r: dict[str, Any]) -> tuple:
+            return r.get("module"), r.get("mode"), r.get("type"), r.get("name")
+
+        known = {key(r) for r in state.get("resources") or []}
+        earlier = json.loads(inventory.read_text(encoding="utf-8")).get("resources") or []
+        state["resources"] = [*(state.get("resources") or []), *(r for r in earlier if key(r) not in known)]
+    partial = inventory.with_suffix(".tmp")
+    partial.write_text(json.dumps(state), encoding="utf-8")
+    partial.replace(inventory)
+
+
+def surviving_resources(terraform_dir: Path, env: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Ask AWS which resources of a rolled back folder still exist.
+
+    Returns (checked, still existing) addresses. Works on a scratch copy and
+    only refreshes it, so neither AWS nor the deployment's own state changes.
+    Raises TerraformError when AWS cannot be asked: never treat that as gone.
+    """
+    source = next((terraform_dir / name for name in (_ROLLBACK_INVENTORY, "terraform.tfstate")
+                   if (terraform_dir / name).exists()), None)
+    if source is None:
+        return [], []
+    env = _with_plugin_cache(env)
+    scratch = Path(tempfile.mkdtemp(prefix="rollback-check-", dir=settings.resolved_artifact_dir))
+    try:
+        for pattern in ("*.tf", "*.tfvars", ".terraform.lock.hcl"):
+            for path in terraform_dir.glob(pattern):
+                shutil.copy2(path, scratch / path.name)
+        shutil.copy2(source, scratch / "terraform.tfstate")
+        _terraform_command(["init", "-input=false", "-no-color"], scratch, env, 600)
+        checked = _managed_resources(scratch, env)
+        if not checked:
+            return [], []
+        _terraform_command(
+            ["apply", "-refresh-only", "-input=false", "-no-color", "-auto-approve"], scratch, env, 600)
+        return checked, _managed_resources(scratch, env)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)  # the state holds secrets
+
+
 def destroy_infrastructure(terraform_dir: Path, env: dict[str, str]) -> list[str]:
     """Destroy everything recorded in a Terraform folder's state and return the
     addresses that were destroyed.
@@ -2086,10 +2148,23 @@ def destroy_infrastructure(terraform_dir: Path, env: dict[str, str]) -> list[str
     resources = _managed_resources(terraform_dir, env)
     if not resources:
         return []
+    _save_rollback_inventory(terraform_dir)
+    deadline = time.monotonic() + _DESTROY_BUDGET
     try:
-        _terraform_command(
-            ["destroy", "-input=false", "-no-color", "-auto-approve"], terraform_dir, env, 3000,
-        )
+        while True:
+            try:
+                _terraform_command(
+                    ["destroy", "-input=false", "-no-color", "-auto-approve"], terraform_dir, env,
+                    max(60, int(deadline - time.monotonic())),
+                )
+                break
+            except TerraformError as exc:
+                if (not _RETRYABLE_DESTROY.search(str(exc))
+                        or time.monotonic() + _DESTROY_RETRY_DELAY >= deadline):
+                    raise
+                logger.warning("[TERRAFORM] destroy_retry | in=%ds | error=%s",
+                               _DESTROY_RETRY_DELAY, str(exc)[:300])
+                time.sleep(_DESTROY_RETRY_DELAY)
     except TerraformError as exc:
         # Report what this attempt did remove, so a retry's result is complete.
         try:

@@ -546,6 +546,7 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary-50 text-primary font-medium">{app.type}</span>
                   {app.tech && <span className="text-[10px] px-2 py-0.5 rounded-full bg-gray-100 text-gray-500">{app.tech}</span>}
                   {app.port && <span className="text-gray-500 text-[11px]">:{app.port}</span>}
+                  {app.path && app.path !== '.' && <span className="text-gray-500 text-[11px] font-mono">{app.path}/</span>}
                 </div>
               </div>
             </div>

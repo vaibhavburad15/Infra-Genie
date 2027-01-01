@@ -157,6 +157,8 @@ export interface DiscoveredApp {
   type: string;
   port?: number;
   tech?: string;
+  /** Folder of the service, relative to the repository root. */
+  path?: string;
 }
 
 // ── Architecture diagram types ───────────────────────────────────────────────
@@ -723,12 +725,38 @@ export interface DeploymentRollback {
   destroyed?: string[];
   notes?: string[];
   error?: string | null;
+  check?: RollbackCheck | null;
+}
+
+/** Whether AWS still has any resource the rollback had to remove. */
+export interface RollbackCheck {
+  status: 'checking' | 'clean' | 'found' | 'unknown' | 'error';
+  checked?: number;
+  /** Terraform addresses AWS still reports. */
+  remaining?: string[];
+  error?: string;
+  checked_at?: string;
+}
+
+/** Start a read-only check in AWS; poll getDeploymentResults for the answer. */
+export async function checkRollback(deploymentId: string): Promise<{ check: RollbackCheck }> {
+  return request<{ check: RollbackCheck }>(
+    `/api/deployments/${encodeURIComponent(deploymentId)}/rollback/check`,
+    { method: 'POST' },
+  );
 }
 
 /** Destroy every AWS resource the deployment created. Irreversible. */
 export async function rollbackDeployment(deploymentId: string): Promise<Deployment> {
   return request<Deployment>(`/api/deployments/${encodeURIComponent(deploymentId)}/rollback`, {
     method: 'POST',
+  });
+}
+
+/** Remove a deployment record. Refused (409) while it still has AWS resources. */
+export async function deleteDeployment(deploymentId: string): Promise<{ detail: string }> {
+  return request<{ detail: string }>(`/api/deployments/${encodeURIComponent(deploymentId)}`, {
+    method: 'DELETE',
   });
 }
 

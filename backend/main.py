@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from core.models import (
     init_db, get_db,
     User, Organization, Membership, Project, Deployment, CloudAccount,
-    Report, AuditLog, AnsibleRun,
+    Report, AuditLog, AnsibleRun, CIPipeline,
     UserCreate, UserOut, TokenResponse, EmailOtpRequest, EmailOtpVerify,
     ProjectCreate, ProjectAnalyzeRequest, ProjectOut, DeploymentOut, ReportOut, ApproveDeployment, DeploymentCreate,
     OrganizationCreate, OrganizationOut, MembershipOut, MembershipInvite,
@@ -1027,6 +1027,179 @@ async def rollback_deployment(
     return deployment
 
 
+_ROLLBACK_CHECK_TIMEOUT = 1500
+
+
+def _rollback_check(deployment: Deployment) -> Optional[dict]:
+    """Result of the last "is it really gone from AWS?" check, for the browser."""
+    from rq.exceptions import NoSuchJobError
+    from rq.job import Job
+
+    check = dict((deployment.rollback_details or {}).get("check") or {})
+    check_id = check.pop("id", None)
+    if check.get("status") == "checking":
+        try:
+            job = Job.fetch(check_id or "", connection=get_redis_conn())
+            started = job.started_at.replace(tzinfo=None) if job.started_at else None
+            running = job.get_status(refresh=False) in ("queued", "started") and not (
+                started and (datetime.utcnow() - started).total_seconds() > _ROLLBACK_CHECK_TIMEOUT)
+        except NoSuchJobError:
+            running = False
+        except Exception:  # Redis unavailable: do not guess
+            running = True
+        if not running:
+            return {"status": "error", "error": "The worker stopped before the check finished. Check again."}
+    return check or None
+
+
+@app.post("/api/deployments/{deployment_id}/rollback/check", status_code=202, tags=["deployments"])
+async def check_rollback(
+    deployment_id: UUID,
+    current_user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Ask AWS whether the resources of a rolled back deployment are gone.
+
+    Runs in the worker; poll GET /api/deployments/{id}/results (rollback.check).
+    """
+    org = await resolve_current_org(current_user, db)
+    deployment = (await db.execute(select(Deployment).where(
+        Deployment.id == deployment_id,
+        Deployment.org_id == org.id,
+    ).with_for_update())).scalar_one_or_none()
+    if not deployment:
+        raise HTTPException(404, "Deployment not found")
+    await _require_deployment_admin(deployment, current_user, db, "check this rollback")
+    if deployment.status not in (DeploymentStatus.rollback_failed, DeploymentStatus.rolled_back):
+        raise HTTPException(409, "Only a finished or failed rollback can be checked.")
+    current = await asyncio.to_thread(_rollback_check, deployment)
+    if current and current.get("status") == "checking":
+        return {"check": current}
+
+    previous = deployment.rollback_details
+    check_id = f"rollback-check-{deployment.id}-{secrets.token_hex(4)}"
+    deployment.rollback_details = {
+        **(previous or {}),
+        "check": {"id": check_id, "status": "checking", "started_at": datetime.utcnow().isoformat() + "Z"},
+    }
+    await db.commit()
+    try:
+        from jobs.tasks import task_check_rollback
+        get_queue().enqueue(task_check_rollback, str(deployment.id), check_id,
+                            job_id=check_id, job_timeout=_ROLLBACK_CHECK_TIMEOUT)
+    except Exception as exc:
+        deployment.rollback_details = previous
+        await db.commit()
+        raise HTTPException(503, "Could not queue the check. Check the worker and Redis. Detail: " + str(exc)[:500])
+    return {"check": {"status": "checking"}}
+
+
+# Jobs that only prepare a plan: they never create anything in AWS.
+_PLANNING_JOBS = {"task_plan_deployment", "task_replan_deployment"}
+
+
+def _active_deployment_jobs(deployment_id: UUID) -> list:
+    """Queued or running worker jobs of a deployment."""
+    from rq.job import Job
+
+    queue = get_queue()
+    ids = queue.get_job_ids() + queue.started_job_registry.get_job_ids()
+    jobs = [j for j in Job.fetch_many(ids, connection=queue.connection) if j]
+    return [j for j in jobs if j.args and str(j.args[0]) == str(deployment_id)]
+
+
+def _delete_blocker(deployment: Deployment, jobs: list) -> Optional[str]:
+    """Why a deployment must not be deleted, or None.
+
+    The record and its Terraform state are the only link to the AWS resources
+    it created: deleting them while resources exist would leave those running
+    (and billed) with no way to roll back.
+    """
+    from deployment.planner import deployment_workspace
+
+    if any(j.func_name.rsplit(".", 1)[-1] not in _PLANNING_JOBS for j in jobs):
+        return "The worker is still working on this deployment. Wait for it to finish, then try again."
+
+    workspace = deployment_workspace(deployment.id)
+    live = 0
+    for state in (workspace / "terraform" / "terraform.tfstate", workspace / "cicd" / "terraform.tfstate"):
+        if not state.exists():
+            continue
+        try:
+            resources = _json.loads(state.read_text(encoding="utf-8")).get("resources") or []
+        except (OSError, ValueError, AttributeError):
+            return ("The Terraform state of this deployment cannot be read, so it is unknown whether "
+                    "AWS resources still exist. Nothing was deleted.")
+        live += sum(len(r.get("instances") or []) for r in resources if r.get("mode") == "managed")
+    if live:
+        return (f"This deployment still has {live} resource{'' if live == 1 else 's'} in AWS. "
+                "Open its results and roll it back first, then delete it.")
+
+    applied = (bool(deployment.apply_started_at) or bool(deployment.deployment_outputs)
+               or deployment.status in _ROLLBACK_STATUSES)
+    if (applied and deployment.status != DeploymentStatus.rolled_back
+            and not (workspace / "terraform").exists()):
+        return ("This deployment was applied, but its Terraform workspace is missing, so it is unknown "
+                "whether AWS resources still exist. Nothing was deleted.")
+    return None
+
+
+@app.delete("/api/deployments/{deployment_id}", tags=["deployments"])
+async def delete_deployment(
+    deployment_id: UUID,
+    current_user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a deployment that has nothing in AWS (e.g. a stuck or failed plan)."""
+    org = await resolve_current_org(current_user, db)
+    # Lock the row so an apply or rollback cannot start while it is checked.
+    deployment = (await db.execute(select(Deployment).where(
+        Deployment.id == deployment_id,
+        Deployment.org_id == org.id,
+    ).with_for_update())).scalar_one_or_none()
+    if not deployment:
+        raise HTTPException(404, "Deployment not found")
+    await _require_deployment_admin(deployment, current_user, db, "delete this deployment")
+
+    try:
+        jobs = await asyncio.to_thread(_active_deployment_jobs, deployment.id)
+    except Exception as exc:
+        raise HTTPException(503, "Could not check the worker queue. Is Redis running? Detail: " + str(exc)[:500])
+    blocker = await asyncio.to_thread(_delete_blocker, deployment, jobs)
+    if blocker:
+        raise HTTPException(409, blocker)
+
+    previous_status = deployment.status.value if deployment.status else None
+    # ci_pipelines has no ON DELETE rule; reports and ansible_runs do.
+    await db.execute(delete(CIPipeline).where(CIPipeline.deployment_id == deployment.id))
+    await db.execute(delete(Deployment).where(Deployment.id == deployment.id))
+    db.add(AuditLog(
+        org_id=org.id, actor_id=current_user.id, action="deployment.delete",
+        target_type="deployment", target_id=str(deployment_id),
+        metadata_json={"previous_status": previous_status},
+    ))
+    await db.commit()
+
+    # Best effort from here: a planning job without its record does nothing.
+    def _clean_up() -> None:
+        from deployment.planner import deployment_workspace
+
+        running = False
+        for job in jobs:
+            try:
+                if job.get_status() == "queued":
+                    job.delete()
+                else:
+                    running = True
+            except Exception as exc:
+                print(f"[deployment] could not cancel job {job.id}: {exc}")
+        if not running:  # terraform may still be using the files
+            shutil.rmtree(deployment_workspace(deployment_id), ignore_errors=True)
+
+    await asyncio.to_thread(_clean_up)
+    return {"detail": "deleted"}
+
+
 class ResolveDeployment(BaseModel):
     option: int  # index into deployment.failure_details["resolutions"]
 
@@ -1452,8 +1625,11 @@ async def get_deployment_results(
         # Rollback
         "can_rollback": await asyncio.to_thread(_can_rollback, deployment),
         "rollback_stalled": rollback_stalled,
-        "rollback": {k: v for k, v in (deployment.rollback_details or {}).items()
-                     if k not in ("job_id", "requested_by")} or None,
+        "rollback": {
+            **{k: v for k, v in (deployment.rollback_details or {}).items()
+               if k not in ("job_id", "requested_by", "check")},
+            "check": await asyncio.to_thread(_rollback_check, deployment),
+        } if deployment.rollback_details else None,
     }
 
 
