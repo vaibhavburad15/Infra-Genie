@@ -1,272 +1,153 @@
 /**
  * ArchitectureDiagram
  *
- * Renders the LLM-generated architecture graph using React Flow.
- * Nodes are auto-laid out left-to-right in topological tiers so the diagram
- * reads like a Terraform-plan resource graph.
+ * Read-only, top-to-bottom picture of the LLM-generated architecture graph.
+ * Each node sits one row below whatever calls it. Connections between
+ * neighbouring rows are drawn directly; longer ones travel in lanes beside the
+ * diagram so no line runs through a box.
  */
-
-import { useCallback, useMemo } from 'react';
+import { useMemo } from 'react';
 import {
-  ReactFlow,
-  Background,
-  Controls,
-  MiniMap,
-  useNodesState,
-  useEdgesState,
-  addEdge,
-  type Node,
-  type Edge,
-  type Connection,
-  BackgroundVariant,
-  MarkerType,
-  Handle,
-  Position,
+  ReactFlow, Background, Controls, BaseEdge, EdgeLabelRenderer, BackgroundVariant, MarkerType, Handle, Position,
+  type Node, type Edge, type EdgeProps,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import {
+  Activity, ArrowRight, Box, Cloud, Database, Globe, HardDrive, Layers, Lock, Monitor, Server, Zap, type LucideIcon,
+} from 'lucide-react';
 import type { ArchitectureGraph, ArchNode } from '@/api';
 import { useTheme } from '@/theme';
+import { layoutArchitecture, NODE_H, NODE_W } from './project-details/architectureLayout';
+import { ArchitectureNotes } from './project-details/views';
+import { Block } from './project-details/shared';
 
-// ── Node type → visual config ─────────────────────────────────────────────────
-
-const NODE_STYLES: Record<
-  string,
-  { bg: string; border: string; text: string; icon: string }
-> = {
-  gateway:    { bg: '#fef3c7', border: '#f59e0b', text: '#92400e', icon: '🌐' },
-  frontend:   { bg: '#ede9fe', border: '#7c3aed', text: '#4c1d95', icon: '🖥️' },
-  service:    { bg: '#dbeafe', border: '#2563eb', text: '#293b7a', icon: '⚙️' },
-  database:   { bg: '#d1fae5', border: '#059669', text: '#064e3b', icon: '🗄️' },
-  cache:      { bg: '#fee2e2', border: '#dc2626', text: '#7f1d1d', icon: '⚡' },
-  queue:      { bg: '#fce7f3', border: '#db2777', text: '#831843', icon: '📨' },
-  storage:    { bg: '#e0f2fe', border: '#0284c7', text: '#0c4a6e', icon: '🗃️' },
-  cdn:        { bg: '#f0fdf4', border: '#16a34a', text: '#14532d', icon: '☁️' },
-  auth:       { bg: '#fefce8', border: '#ca8a04', text: '#713f12', icon: '🔐' },
-  monitoring: { bg: '#f3f4f6', border: '#6b7280', text: '#1f2937', icon: '📊' },
+const KINDS: Record<string, { label: string; icon: LucideIcon; color: string }> = {
+  gateway:    { label: 'Entry point', icon: Globe, color: '#d97706' },
+  frontend:   { label: 'Website', icon: Monitor, color: '#7c3aed' },
+  service:    { label: 'Service', icon: Server, color: '#2563eb' },
+  database:   { label: 'Database', icon: Database, color: '#059669' },
+  cache:      { label: 'Cache', icon: Zap, color: '#dc2626' },
+  queue:      { label: 'Queue', icon: Layers, color: '#db2777' },
+  storage:    { label: 'File storage', icon: HardDrive, color: '#0284c7' },
+  cdn:        { label: 'Content delivery', icon: Cloud, color: '#16a34a' },
+  auth:       { label: 'Sign-in', icon: Lock, color: '#ca8a04' },
+  monitoring: { label: 'Monitoring', icon: Activity, color: '#6b7280' },
 };
+const kindOf = (type: string) => KINDS[type] ?? { label: type || 'Component', icon: Box, color: '#6b7280' };
 
-const DEFAULT_STYLE = { bg: '#f1f5f9', border: '#94a3b8', text: '#334155', icon: '📦' };
-
-// ── Custom node renderer ──────────────────────────────────────────────────────
-
-function ArchNodeComponent({ data }: { data: ArchNode & { style: typeof DEFAULT_STYLE } }) {
-  const s = data.style;
+function ArchNodeComponent({ data }: { data: ArchNode }) {
+  const kind = kindOf(data.type);
+  const Icon = kind.icon;
   return (
     <div
-      style={{
-        background: s.bg,
-        borderColor: s.border,
-        color: s.text,
-      }}
-      className="rounded-xl border-2 px-3 py-2 min-w-[130px] max-w-[180px] shadow-sm"
+      className="flex flex-col justify-center rounded-xl border border-gray-300 bg-white px-3 shadow-sm"
+      style={{ width: NODE_W, height: NODE_H, borderTop: `3px solid ${kind.color}` }}
+      title={[data.label, data.description].filter(Boolean).join(': ')}
     >
-      <Handle type="target" position={Position.Left} style={{ background: s.border, width: 8, height: 8 }} />
-      <div className="flex items-center gap-1.5 mb-0.5">
-        <span className="text-base leading-none">{data.style.icon}</span>
-        <span className="font-semibold text-[12px] leading-tight truncate">{data.label}</span>
+      <Handle type="target" position={Position.Top} className="!opacity-0" />
+      <div className="flex items-center gap-2">
+        <Icon size={15} style={{ color: kind.color }} className="shrink-0" />
+        <span className="truncate text-[13px] font-semibold text-gray-800">{data.label}</span>
       </div>
-      {data.description && (
-        <p className="text-[10px] leading-tight opacity-70 truncate">{data.description}</p>
-      )}
-      <span
-        className="mt-1 inline-block text-[9px] px-1.5 py-0.5 rounded-full font-medium uppercase tracking-wide"
-        style={{ background: s.border + '22', color: s.border }}
-      >
-        {data.type}
-      </span>
-      <Handle type="source" position={Position.Right} style={{ background: s.border, width: 8, height: 8 }} />
+      <p className="mt-0.5 line-clamp-2 text-[11px] leading-[15px] text-gray-500">{data.description || kind.label}</p>
+      <Handle type="source" position={Position.Bottom} className="!opacity-0" />
     </div>
   );
 }
 
+function ArchEdgeComponent({ id, data, markerEnd, style }: EdgeProps) {
+  const { path, labelX, labelY, label } = data as { path: string; labelX: number; labelY: number; label?: string };
+  return (
+    <>
+      <BaseEdge id={id} path={path} markerEnd={markerEnd} style={style} />
+      {label && (
+        <EdgeLabelRenderer>
+          <span
+            className="pointer-events-none absolute max-w-[120px] truncate rounded bg-white px-1.5 text-[11px] leading-4 text-gray-600"
+            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+          >
+            {label}
+          </span>
+        </EdgeLabelRenderer>
+      )}
+    </>
+  );
+}
+
 const nodeTypes = { archNode: ArchNodeComponent };
+const edgeTypes = { archEdge: ArchEdgeComponent };
 
-// ── Layout helper: simple topo-tier layout ────────────────────────────────────
-
-/**
- * Assigns x/y positions by running a BFS from "root" nodes (no incoming edges)
- * so each tier is one hop further from the entry points.
- */
-function computeLayout(
-  nodes: ArchNode[],
-  edges: { source: string; target: string }[],
-): Record<string, { x: number; y: number }> {
-  const TIER_W = 220;
-  const NODE_H = 90;
-  const PAD_Y  = 24;
-
-  // Build adjacency
-  const inDegree: Record<string, number> = {};
-  const outEdges: Record<string, string[]> = {};
-  nodes.forEach(n => { inDegree[n.id] = 0; outEdges[n.id] = []; });
-  edges.forEach(e => {
-    if (inDegree[e.target] !== undefined) inDegree[e.target]++;
-    if (outEdges[e.source]) outEdges[e.source].push(e.target);
-  });
-
-  // BFS tiers
-  const tier: Record<string, number> = {};
-  const queue: string[] = nodes.filter(n => inDegree[n.id] === 0).map(n => n.id);
-  if (queue.length === 0 && nodes.length > 0) queue.push(nodes[0].id); // fallback
-  queue.forEach(id => { tier[id] = 0; });
-
-  let head = 0;
-  while (head < queue.length) {
-    const curr = queue[head++];
-    for (const next of (outEdges[curr] || [])) {
-      if (tier[next] === undefined) {
-        tier[next] = tier[curr] + 1;
-        queue.push(next);
-      }
-    }
-  }
-  // Assign remaining nodes (disconnected / cycles)
-  nodes.forEach(n => { if (tier[n.id] === undefined) tier[n.id] = 0; });
-
-  // Group by tier, assign y
-  const tiers: Record<number, string[]> = {};
-  nodes.forEach(n => {
-    const t = tier[n.id];
-    if (!tiers[t]) tiers[t] = [];
-    tiers[t].push(n.id);
-  });
-
-  const positions: Record<string, { x: number; y: number }> = {};
-  Object.entries(tiers).forEach(([t, ids]) => {
-    const x = parseInt(t) * TIER_W + 40;
-    const totalH = ids.length * NODE_H + (ids.length - 1) * PAD_Y;
-    const startY = -totalH / 2;
-    ids.forEach((id, i) => {
-      positions[id] = { x, y: startY + i * (NODE_H + PAD_Y) };
-    });
-  });
-
-  return positions;
-}
-
-// ── Main component ────────────────────────────────────────────────────────────
-
-interface Props {
-  graph: ArchitectureGraph;
-}
-
-export default function ArchitectureDiagram({ graph }: Props) {
+export default function ArchitectureDiagram({ graph }: { graph: ArchitectureGraph }) {
   const theme = useTheme();
-  const positions = useMemo(
-    () => computeLayout(graph.nodes, graph.edges),
-    [graph],
-  );
-
-  const initialNodes: Node[] = useMemo(
-    () =>
-      graph.nodes.map(n => ({
-        id: n.id,
-        type: 'archNode',
-        position: positions[n.id] || { x: 0, y: 0 },
-        data: {
-          ...n,
-          style: NODE_STYLES[n.type] || DEFAULT_STYLE,
-        },
+  const { nodes, edges, bounds, names } = useMemo(() => {
+    const layout = layoutArchitecture(graph.nodes, graph.edges ?? []);
+    return {
+      bounds: layout.bounds,
+      names: new Map(graph.nodes.map((n) => [n.id, n.label || n.id])),
+      nodes: graph.nodes.filter((n) => layout.positions[n.id]).map((n): Node => ({
+        id: n.id, type: 'archNode', position: layout.positions[n.id], data: { ...n }, width: NODE_W, height: NODE_H,
       })),
-    [graph.nodes, positions],
-  );
-
-  const initialEdges: Edge[] = useMemo(
-    () =>
-      graph.edges.map((e, i) => ({
-        id: `e-${i}`,
-        source: e.source,
-        target: e.target,
-        label: e.label,
-        labelStyle: { fontSize: 10, fill: 'var(--color-gray-500)' },
-        labelBgStyle: { fill: 'var(--color-surface)', fillOpacity: 0.85 },
-        labelBgPadding: [4, 3] as [number, number],
-        style: { stroke: '#94a3b8', strokeWidth: 1.5 },
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#94a3b8' },
-        animated: false,
+      edges: layout.edges.map((e, i): Edge => ({
+        id: `e-${i}`, type: 'archEdge', source: e.source, target: e.target, data: { ...e },
+        style: { stroke: 'var(--color-gray-400)', strokeWidth: 1.5 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--color-gray-400)', width: 18, height: 18 },
       })),
-    [graph.edges],
-  );
-
-  const [nodes, , onNodesChange] = useNodesState(initialNodes);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
-
-  const onConnect = useCallback(
-    (params: Connection) => setEdges(eds => addEdge(params, eds)),
-    [setEdges],
-  );
+    };
+  }, [graph]);
 
   if (!graph.nodes.length) {
-    return (
-      <p className="text-gray-400 text-sm text-center py-8">
-        No architecture graph data available.
-      </p>
-    );
+    return <p className="py-8 text-center text-sm text-gray-500">No architecture diagram was generated. Re-analyze the project to try again.</p>;
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* ── React Flow canvas ── */}
+    <div className="grid items-start gap-7 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
       <div
-        className="rounded-xl border border-gray-200 overflow-hidden"
-        style={{ height: 420 }}
+        className="w-full overflow-hidden rounded-xl border border-gray-200"
+        style={{ aspectRatio: `${bounds.width} / ${bounds.height}`, minHeight: 240, maxHeight: Math.max(bounds.height + 48, 320) }}
+        role="img"
+        aria-label="Architecture diagram. The same connections are listed below."
       >
         <ReactFlow
+          key={`${bounds.width}x${bounds.height}`}
           nodes={nodes}
           edges={edges}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onConnect={onConnect}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           colorMode={theme}
-          fitView
-          fitViewOptions={{ padding: 0.2 }}
+          onInit={(flow) => { void flow.fitBounds(bounds, { padding: 0.04 }); }}
           minZoom={0.3}
-          maxZoom={2}
+          maxZoom={1.5}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          nodesFocusable={false}
+          edgesFocusable={false}
+          elementsSelectable={false}
+          zoomOnScroll={false}
+          preventScrolling={false}
           proOptions={{ hideAttribution: true }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="var(--color-gray-200)" />
-          <Controls showInteractive={false} className="!shadow-none !border !border-gray-200 !rounded-lg" />
-          <MiniMap
-            nodeColor={n => {
-              const type = (n.data as unknown as ArchNode).type;
-              return (NODE_STYLES[type] || DEFAULT_STYLE).border;
-            }}
-            maskColor={theme === 'dark' ? 'rgba(15,16,18,0.7)' : 'rgba(255,255,255,0.7)'}
-            className="!border !border-gray-200 !rounded-lg !shadow-none"
-          />
+          <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--color-gray-200)" />
+          <Controls showInteractive={false} className="!rounded-lg !border !border-gray-200 !shadow-none" />
         </ReactFlow>
       </div>
 
-      {/* ── Legend ── */}
-      <div className="flex flex-wrap gap-2">
-        {Object.entries(NODE_STYLES).map(([type, s]) => (
-          <span
-            key={type}
-            className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-medium border"
-            style={{ background: s.bg, borderColor: s.border, color: s.text }}
-          >
-            {s.icon} {type}
-          </span>
-        ))}
-      </div>
-
-      {/* ── Scalability notes ── */}
-      {graph.notes && graph.notes.length > 0 && (
-        <div className="bg-accent-50 border border-accent-200 rounded-xl p-4">
-          <p className="text-accent-700 text-[10px] uppercase font-semibold tracking-wider mb-2.5 flex items-center gap-1.5">
-            ✦ Architecture Notes
-          </p>
-          <ul className="space-y-1.5">
-            {graph.notes.map((note, i) => (
-              <li key={i} className="flex items-start gap-2 text-xs text-gray-700 leading-relaxed">
-                <span className="text-accent-700 mt-0.5 flex-shrink-0">•</span>
-                {note}
+      <div className="space-y-7">
+      {edges.length > 0 && (
+        <Block title="How the parts connect">
+          <ul className="card divide-y divide-gray-100">
+            {edges.map((e) => (
+              <li key={e.id} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-sm">
+                <span className="font-medium text-gray-800">{names.get(e.source)}</span>
+                <ArrowRight size={14} className="text-gray-400" aria-label="to" />
+                <span className="font-medium text-gray-800">{names.get(e.target)}</span>
+                {typeof e.data?.label === 'string' && <span className="text-[13px] text-gray-500 sm:ml-auto">{e.data.label}</span>}
               </li>
             ))}
           </ul>
-        </div>
+        </Block>
       )}
+      {graph.notes?.length > 0 && <ArchitectureNotes notes={graph.notes} />}
+      </div>
     </div>
   );
 }

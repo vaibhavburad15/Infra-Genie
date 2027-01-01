@@ -2,20 +2,20 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   FolderGit2, Clock, MoreVertical, Plus, Server, Search,
   CheckCircle2, AlertTriangle, Loader, X, RefreshCw, ChevronRight,
-  Code, Box, Cloud, GitBranch, Shield, Activity, DollarSign,
-  Cpu, Database, Layers, FileCode, ExternalLink, Terminal,
-  Sparkles, Users,
+  Code, Box,
+  Layers, FileCode, ExternalLink, Terminal,
+  Users, ArrowLeft, Trash2,
   type LucideIcon,
 } from 'lucide-react';
 import {
   listProjects, createProject, deleteProject, analyzeProject, getProject,
   streamProjectLogs, getProjectLogs,
   uploadProjectFile, timeAgo, parseDate, ForbiddenError,
-  type Project, type DeploymentPlan, type LogEntry, type ArchitectureGraph, type InfraProfile,
+  type Project, type LogEntry, type InfraProfile,
 } from '@/api';
 import { PageHeader, EmptyState, LoadingState, ErrorBanner } from '@/components/ui';
-import ArchitectureDiagram from '@/components/ArchitectureDiagram';
-import { ProjectCIPipelines } from '@/components/ContinuousDeployment';
+import ProjectDetails, { ProjectDetailsNav, type DetailSection } from '@/components/project-details/ProjectDetails';
+import { Disclosure, Note } from '@/components/project-details/shared';
 import { validateZipContents } from '@/zipValidation';
 
 // ── Infrastructure profile ──────────────────────────────────────────────────
@@ -99,21 +99,6 @@ const statusConfig: Record<string, { dot: string; text: string; bg: string; labe
 };
 
 const sourceTypeLabels: Record<string, string> = { upload: 'File Upload', github: 'GitHub' };
-
-// ── Artifact tabs ─────────────────────────────────────────────────────────────
-
-const TABS: { key: keyof DeploymentPlan; label: string; icon: LucideIcon }[] = [
-  { key: 'analysis',      label: 'Analysis',      icon: Cpu },
-  { key: 'discovered_apps', label: 'Services',    icon: Layers },
-  { key: 'docker',        label: 'Dockerfile',    icon: Box },
-  { key: 'terraform',     label: 'Terraform',     icon: Cloud },
-  { key: 'kubernetes',    label: 'Kubernetes',    icon: Server },
-  { key: 'cicd',          label: 'CI/CD',         icon: GitBranch },
-  { key: 'architecture',  label: 'Architecture',  icon: Database },
-  { key: 'monitoring',    label: 'Monitoring',    icon: Activity },
-  { key: 'security',      label: 'Security',      icon: Shield },
-  { key: 'cost_estimate', label: 'Cost',          icon: DollarSign },
-];
 
 // ── Log level styles ──────────────────────────────────────────────────────────
 
@@ -296,15 +281,20 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
   onClose: () => void;
   onRefresh: (p: Project) => void;
 }) {
-  const [activeTab, setActiveTab] = useState<keyof DeploymentPlan>('analysis');
+  const [activeTab, setActiveTab] = useState<DetailSection>('analysis');
+  const contentRef = useRef<HTMLDivElement>(null);
+  const openSection = (section: DetailSection) => {
+    setActiveTab(section);
+    contentRef.current?.scrollTo({ top: 0 });
+  };
   // Profile used for the next analysis run (defaults to the project's).
   const [nextProfile, setNextProfile] = useState<InfraProfile>(project.infra_profile || 'basic');
   const pollingRef = useRef(false);
   const plan = project.deployment_plan;
-  const analysis = plan?.analysis || project.analysis_result;
 
   // Poll for status change while analyzing — stops as soon as status changes.
-  // Keyed only on project.id so re-renders mid-poll don't restart the interval.
+  // Keyed on id and status so re-renders mid-poll don't restart the interval,
+  // while an analysis started from here is followed too.
   useEffect(() => {
     if (project.status !== 'analyzing') return;
     if (pollingRef.current) return;
@@ -326,7 +316,23 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
       clearInterval(interval);
       pollingRef.current = false;
     };
-  }, [project.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [project.id, project.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const [starting, setStarting] = useState(false);
+  const reanalyze = async () => {
+    setStarting(true);
+    try {
+      onRefresh(await analyzeProject(project.id));
+    } catch (e: any) {
+      alert(e.message);
+    } finally {
+      setStarting(false);
+    }
+  };
+  const confirmDelete = async () => {
+    if (!window.confirm(`Delete the project "${project.name}"? This cannot be undone.`)) return;
+    try { await deleteProject(project.id); onClose(); } catch (e: any) { alert(e.message); }
+  };
 
   const renderTabContent = () => {
     if (!plan && project.status === 'analyzing') {
@@ -395,227 +401,92 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
 
     if (!plan) return <div className="py-16 text-center text-gray-400 text-sm">No analysis data available.</div>;
 
-    // ── Tab: Analysis ──
-    if (activeTab === 'analysis') {
-      // Prefer analysis.static (new shape); fall back to project.detailed_analysis for
-      // old DB rows that were analysed before the schema change.
-      const det = analysis?.static ?? project.detailed_analysis ?? null;
-      const summary = det?.summary;
-      return (
-        <div className="space-y-4">
-          {det && summary ? (
-            <>
-              {/* Project overview card */}
-              <div className="bg-gradient-to-r from-primary to-primary-hover rounded-xl p-4 text-white">
-                <div className="flex items-center justify-between mb-2">
-                  <p className="text-xs font-semibold uppercase tracking-wider opacity-70">Project Overview</p>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/15 font-semibold">
-                    {det.containerization.has_dockerfile ? '🐳 Docker' : 'no Docker'}
-                    {det.ci_cd.present && ' · ⚙️ CI'}
-                    {det.has_database_hint && ' · 💾 DB'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  <div><p className="text-[10px] opacity-70 uppercase">Language</p><p className="text-sm font-semibold truncate">{summary.primary_language || '—'}</p></div>
-                  <div><p className="text-[10px] opacity-70 uppercase">Framework</p><p className="text-sm font-semibold truncate">{summary.primary_framework || '—'}</p></div>
-                  <div><p className="text-[10px] opacity-70 uppercase">Pkg manager</p><p className="text-sm font-semibold truncate">{summary.package_manager || '—'}</p></div>
-                  <div><p className="text-[10px] opacity-70 uppercase">LOC</p><p className="text-sm font-semibold">{(summary.total_loc ?? 0).toLocaleString()}</p></div>
-                </div>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3 text-xs">
-                  <div><span className="opacity-70">Files</span> <b>{summary.total_files}</b></div>
-                  <div><span className="opacity-70">Source</span> <b>{summary.source_files}</b></div>
-                  <div><span className="opacity-70">Tests</span> <b>{summary.test_files}</b></div>
-                  <div><span className="opacity-70">Docs</span> <b>{summary.doc_files}</b></div>
-                </div>
-              </div>
-              {/* Languages breakdown */}
-              {det.languages.length > 0 && (
-                <div className="bg-white border border-gray-100 rounded-xl p-4">
-                  <p className="text-gray-500 text-[11px] font-semibold uppercase tracking-wider mb-2">Languages</p>
-                  <div className="space-y-1.5">
-                    {det.languages.slice(0, 8).map((l) => (
-                      <div key={l.name} className="flex items-center gap-3 text-xs">
-                        <span className="text-gray-700 w-32 truncate font-medium">{l.name}</span>
-                        <div className="flex-1 h-2 rounded-full bg-gray-100 overflow-hidden">
-                          <div className="h-full bg-primary" style={{ width: `${(l.loc / Math.max(summary.total_loc || 1, 1)) * 100}%` }} />
-                        </div>
-                        <span className="text-gray-500 w-24 text-right">{l.files} files · {l.loc.toLocaleString()} LOC</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {/* Tooling grid */}
-              {[
-                { title: 'Frameworks',       items: det.frameworks,          icon: Layers },
-                { title: 'Build tools',      items: det.build_tools,         icon: Box },
-                { title: 'Testing',          items: det.tests,               icon: CheckCircle2 },
-                { title: 'Linters',          items: det.linters_formatters,  icon: Code },
-                { title: 'Databases / ORMs', items: det.databases_orms,      icon: Database },
-                { title: 'Cloud SDKs',       items: det.cloud_sdks,          icon: Cloud },
-              ].filter((g) => g.items && g.items.length > 0).map((g) => {
-                const Ico = g.icon;
-                return (
-                  <div key={g.title} className="bg-gray-50 rounded-xl p-3">
-                    <p className="text-gray-500 text-[11px] uppercase font-semibold tracking-wider mb-2 flex items-center gap-1.5">
-                      <Ico size={11} />{g.title}
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {g.items.map((it, idx) => (
-                        <span key={idx} className="px-2.5 py-1 rounded-full bg-white text-[11px] font-medium text-gray-700 border border-gray-200">
-                          {it.name}{it.version && <span className="ml-1.5 text-gray-400 font-normal">v{it.version}</span>}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-              {det.entry_points.length > 0 && (
-                <div className="bg-gray-50 rounded-xl p-3">
-                  <p className="text-gray-500 text-[11px] uppercase font-semibold tracking-wider mb-2">Entry points</p>
-                  <div className="space-y-1">
-                    {det.entry_points.slice(0, 8).map((ep, i) => (
-                      <p key={i} className="text-[11px] text-gray-700 font-mono">→ {ep}</p>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {det.environment_variables_hint.length > 0 && (
-                <div className="bg-gray-50 rounded-xl p-3">
-                  <p className="text-gray-500 text-[11px] uppercase font-semibold tracking-wider mb-2">Environment variable hints</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {det.environment_variables_hint.slice(0, 16).map((k, i) => (
-                      <span key={i} className="px-2 py-0.5 rounded text-[10px] font-mono bg-white border border-gray-200 text-gray-700">{k}</span>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {/* AI commentary — only when notes are present */}
-              {analysis?.notes && (
-                <div className="bg-accent-50 border border-accent-200 rounded-xl p-3">
-                  <p className="text-accent-700 text-[10px] uppercase font-semibold tracking-wider mb-1.5 flex items-center gap-1.5">
-                    <Sparkles size={11} /> AI Commentary
-                  </p>
-                  <p className="text-gray-700 text-xs leading-relaxed">{analysis.notes}</p>
-                </div>
-              )}
-            </>
-          ) : analysis ? (
-            <div className="grid grid-cols-2 gap-3">
-              {[
-                { label: 'Language', value: analysis.language },
-                { label: 'Framework', value: analysis.framework },
-                { label: 'Complexity', value: analysis.complexity },
-                { label: 'Strategy', value: analysis.recommended_strategy || plan?.strategy },
-                { label: 'Database', value: analysis.has_database ? 'Yes' : 'No' },
-                { label: 'Frontend', value: analysis.has_frontend ? 'Yes' : 'No' },
-              ].map(({ label, value }) => value && (
-                <div key={label} className="bg-gray-50 rounded-xl p-3">
-                  <p className="text-gray-500 text-[11px] uppercase tracking-wider mb-1">{label}</p>
-                  <p className="text-gray-800 text-sm font-semibold capitalize">{String(value)}</p>
-                </div>
-              ))}
-              {analysis.notes && (
-                <div className="col-span-2 bg-primary-50 rounded-xl p-3">
-                  <p className="text-gray-500 text-[11px] uppercase tracking-wider mb-1">AI Notes</p>
-                  <p className="text-gray-700 text-xs leading-relaxed">{analysis.notes}</p>
-                </div>
-              )}
-            </div>
-          ) : (
-            <p className="text-gray-400 text-sm text-center py-8">No analysis data.</p>
-          )}
-        </div>
-      );
-    }
-
-    // ── Tab: Discovered Services ──
-    if (activeTab === 'discovered_apps') {
-      const apps = plan.discovered_apps || [];
-      if (!apps.length) return <p className="text-gray-400 text-sm text-center py-8">No services discovered.</p>;
-      return (
-        <div className="space-y-3">
-          {apps.map((app, i) => (
-            <div key={i} className="bg-gray-50 rounded-xl p-4 flex items-start gap-3">
-              <div className="w-9 h-9 rounded-lg bg-primary-50 flex items-center justify-center flex-shrink-0">
-                <Layers size={16} className="text-primary" />
-              </div>
-              <div>
-                <p className="text-gray-800 text-sm font-semibold">{app.name}</p>
-                <div className="flex items-center gap-2 mt-1 flex-wrap">
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary-50 text-primary font-medium">{app.type}</span>
-                  {app.tech && <span className="text-[10px] px-2 py-0.5 rounded-full bg-gray-100 text-gray-500">{app.tech}</span>}
-                  {app.port && <span className="text-gray-500 text-[11px]">:{app.port}</span>}
-                  {app.path && app.path !== '.' && <span className="text-gray-500 text-[11px] font-mono">{app.path}/</span>}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      );
-    }
-
-    // ── Tab: CI/CD (generated after the first successful deployment) ──
-    if (activeTab === 'cicd') {
-      return <ProjectCIPipelines projectId={project.id} />;
-    }
-
-    // ── Tab: Architecture diagram ──
-    if (activeTab === 'architecture') {
-      const arch = plan.architecture;
-
-      // New structured graph format
-      if (arch && typeof arch === 'object' && 'nodes' in arch) {
-        return <ArchitectureDiagram graph={arch as ArchitectureGraph} />;
-      }
-
-      // Legacy plain-text fallback (old projects stored a string)
-      if (typeof arch === 'string' && arch.trim()) {
-        return (
-          <div className="relative">
-            <button
-              onClick={() => navigator.clipboard.writeText(arch)}
-              className="absolute top-2 right-2 px-2.5 py-1 rounded-lg bg-white/80 text-gray-500 text-[10px] font-medium hover:bg-white border border-gray-200 cursor-pointer transition-colors z-10"
-            >
-              Copy
-            </button>
-            <pre className="text-[11px] text-gray-700 bg-gray-50 rounded-xl p-4 overflow-x-auto overflow-y-auto max-h-[460px] whitespace-pre-wrap leading-relaxed">
-              {arch}
-            </pre>
-          </div>
-        );
-      }
-
-      return <p className="text-gray-400 text-sm text-center py-8">No architecture data.</p>;
-    }
-
-    // ── All other tabs: code/text artifact ──
-    const content = plan[activeTab];
-    if (!content || (typeof content === 'object' && !Object.keys(content).length)) {
-      return <p className="text-gray-400 text-sm text-center py-8">No output for this agent.</p>;
-    }
-    const text = typeof content === 'string' ? content : JSON.stringify(content, null, 2);
-    return (
-      <div className="relative">
-        <button
-          onClick={() => navigator.clipboard.writeText(text)}
-          className="absolute top-2 right-2 px-2.5 py-1 rounded-lg bg-white/80 text-gray-500 text-[10px] font-medium hover:bg-white border border-gray-200 cursor-pointer transition-colors z-10"
-        >
-          Copy
-        </button>
-        <pre className="text-[11px] text-gray-700 bg-gray-50 rounded-xl p-4 overflow-x-auto overflow-y-auto max-h-[460px] whitespace-pre-wrap leading-relaxed">
-          {text}
-        </pre>
-      </div>
-    );
+    return <ProjectDetails project={project} plan={plan} section={activeTab} onOpen={openSection} />;
   };
 
-  const availableTabs = TABS.filter(({ key }) => {
-    if (key === 'analysis') return true;
-    if (key === 'discovered_apps') return !!(plan?.discovered_apps?.length);
-    if (key === 'cicd') return !!plan;
-    return !!(plan?.[key]);
-  });
+  const badges = (
+    <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+        {(() => {
+          const sc = statusConfig[project.status] || statusConfig.pending;
+          return (
+            <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ${sc.bg} ${sc.text}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${sc.dot}`} />{sc.label}
+              {project.status === 'analyzing' && <Loader size={10} className="animate-spin ml-0.5" />}
+            </span>
+          );
+        })()}
+        <span className="text-gray-500 text-xs">{sourceTypeLabels[project.source_type] || project.source_type}</span>
+        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${
+          project.infra_profile === 'scalable' ? 'bg-primary-50 text-primary' : 'bg-gray-100 text-gray-600'
+        }`}>
+          {project.infra_profile === 'scalable' ? <Layers size={10} /> : <Box size={10} />}
+          {infraProfileLabel(project.infra_profile)}
+        </span>
+        <span className="text-gray-500 text-xs flex items-center gap-1"><Clock size={10} />{timeAgo(project.created_at)}</span>
+      </div>
+  );
+
+  // With results to show, the project gets the whole content area.
+  if (plan) {
+    const errors = (project.logs || []).filter((l) => l.level === 'error');
+    const analyzing = project.status === 'analyzing';
+    return (
+      <div className="flex h-full min-h-0 flex-col bg-white">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-3 border-b border-gray-200 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 basis-full items-center gap-3 sm:flex-1 sm:basis-0">
+            <button type="button" onClick={onClose} className="btn btn-secondary btn-sm btn-icon shrink-0" aria-label="Back to projects" title="Back to projects">
+              <ArrowLeft size={16} />
+            </button>
+            <div className="min-w-0">
+              <h2 className="truncate text-lg font-semibold leading-6 text-gray-900">{project.name}</h2>
+              {badges}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {project.github_url && (
+              <a href={project.github_url} target="_blank" rel="noopener noreferrer" className="btn btn-ghost btn-sm" title={project.github_url}>
+                <ExternalLink size={14} /> Repository
+              </a>
+            )}
+            <button type="button" onClick={confirmDelete} className="btn btn-danger btn-sm"><Trash2 size={14} /> Delete</button>
+            <button type="button" onClick={reanalyze} disabled={analyzing || starting} className="btn btn-primary btn-sm">
+              <RefreshCw size={14} className={analyzing || starting ? 'animate-spin' : ''} /> {analyzing ? 'Analyzing…' : 'Re-analyze'}
+            </button>
+          </div>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          <ProjectDetailsNav plan={plan} section={activeTab} onOpen={openSection} />
+          <div ref={contentRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+            <div className="mx-auto max-w-7xl">
+              {project.status === 'failed' && (
+                <div className="mb-5">
+                  <Note tone="warning">
+                    <b>The latest analysis did not finish.</b> You are seeing the results of an earlier one. Use Re-analyze to try again.
+                    {errors.length > 0 && (
+                      <div className="mt-2">
+                        <Disclosure title="Show the reason">
+                          {errors.slice(-3).map((l, i) => <p key={i} className="text-gray-600">{l.message}</p>)}
+                        </Disclosure>
+                      </div>
+                    )}
+                  </Note>
+                </div>
+              )}
+              {analyzing && (
+                <div className="mb-5">
+                  <Note>
+                    <b>A new analysis is running.</b> These are the earlier results; they update when it finishes.
+                    {project.logs?.length ? <span className="block text-gray-600">{project.logs[project.logs.length - 1].message}</span> : null}
+                  </Note>
+                </div>
+              )}
+              {renderTabContent()}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex">
@@ -632,25 +503,7 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
             </div>
             <div className="min-w-0">
               <h2 className="text-gray-800 font-semibold text-base truncate">{project.name}</h2>
-              <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                {(() => {
-                  const sc = statusConfig[project.status] || statusConfig.pending;
-                  return (
-                    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ${sc.bg} ${sc.text}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${sc.dot}`} />{sc.label}
-                      {project.status === 'analyzing' && <Loader size={10} className="animate-spin ml-0.5" />}
-                    </span>
-                  );
-                })()}
-                <span className="text-gray-500 text-xs">{sourceTypeLabels[project.source_type] || project.source_type}</span>
-                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${
-                  project.infra_profile === 'scalable' ? 'bg-primary-50 text-primary' : 'bg-gray-100 text-gray-600'
-                }`}>
-                  {project.infra_profile === 'scalable' ? <Layers size={10} /> : <Box size={10} />}
-                  {infraProfileLabel(project.infra_profile)}
-                </span>
-                <span className="text-gray-500 text-xs flex items-center gap-1"><Clock size={10} />{timeAgo(project.created_at)}</span>
-              </div>
+              {badges}
             </div>
           </div>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600 cursor-pointer flex-shrink-0 ml-3">
@@ -671,34 +524,15 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
           </div>
         )}
 
-        {/* Tabs */}
-        {plan && (
-          <div className="flex items-center gap-1 px-4 py-2 border-b border-gray-100 overflow-x-auto flex-shrink-0 bg-white">
-            {availableTabs.map(({ key, label, icon: Icon }) => (
-              <button
-                key={key}
-                onClick={() => setActiveTab(key)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer flex-shrink-0 ${
-                  activeTab === key
-                    ? 'bg-primary text-white'
-                    : 'text-gray-500 hover:bg-gray-100'
-                }`}
-              >
-                <Icon size={11} />{label}
-              </button>
-            ))}
-          </div>
-        )}
-
         {/* Content */}
-        <div className={`flex-1 min-h-0 ${project.status === 'analyzing' && !plan ? 'overflow-hidden px-4 py-4' : 'overflow-y-auto px-6 py-5'}`}>
+        <div className={`flex-1 min-h-0 ${project.status === 'analyzing' ? 'overflow-hidden px-4 py-4' : 'overflow-y-auto px-6 py-5'}`}>
           {renderTabContent()}
         </div>
 
         {/* Footer actions */}
         <div className="px-6 py-4 border-t border-gray-100 flex items-center justify-between flex-shrink-0 bg-white">
           <button
-            onClick={async () => { try { await deleteProject(project.id); onClose(); } catch (e: any) { alert(e.message); } }}
+            onClick={confirmDelete}
             className="px-3 py-2 rounded-lg bg-red-50 text-red-500 text-xs font-medium hover:bg-red-100 cursor-pointer transition-colors border border-red-200"
           >
             Delete Project
@@ -889,6 +723,19 @@ export default function ProjectsPage() {
       setSelectedProject(project);
     }
   };
+
+  const details = selectedProject && (
+    <ProjectDrawer
+      project={selectedProject}
+      onClose={() => setSelectedProject(null)}
+      onRefresh={(updated) => {
+        handleRefresh(updated);
+        // also reload list so card statuses update
+        load();
+      }}
+    />
+  );
+  if (selectedProject?.deployment_plan) return details;
 
   return (
     <div className="page">
@@ -1227,17 +1074,7 @@ export default function ProjectsPage() {
       {menuOpen && <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(null)} />}
 
       {/* Project Detail Drawer */}
-      {selectedProject && (
-        <ProjectDrawer
-          project={selectedProject}
-          onClose={() => setSelectedProject(null)}
-          onRefresh={(updated) => {
-            handleRefresh(updated);
-            // also reload list so card statuses update
-            load();
-          }}
-        />
-      )}
+      {details}
     </div>
   );
 }
