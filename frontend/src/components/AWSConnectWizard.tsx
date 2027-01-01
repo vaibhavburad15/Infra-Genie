@@ -29,7 +29,6 @@ import {
   AlertTriangle,
   RefreshCw,
   X,
-  Cloud,
 } from 'lucide-react';
 import {
   connectAWSAccount,
@@ -38,6 +37,7 @@ import {
   type CloudAccountConnectResponse,
   type CloudAccountOut,
 } from '@/api';
+import AwsLogo from '@/components/AwsLogo';
 
 // ── AWS region options shown in the dropdown ──────────────────────────────────
 const AWS_REGIONS = [
@@ -398,7 +398,7 @@ export default function AWSConnectWizard({ onConnected, onCancel, resume = null 
                   aria-labelledby="aws-provider-label"
                   className="flex h-11 items-center gap-2.5 rounded-lg border border-gray-200 bg-gray-50 px-3.5 text-[15px] text-gray-700"
                 >
-                  <Cloud size={18} className="text-[#c2410c] dark:text-orange-700" aria-hidden />
+                  <AwsLogo className="w-7 shrink-0" />
                   <span className="font-medium">Amazon Web Services (AWS)</span>
                 </div>
               </div>

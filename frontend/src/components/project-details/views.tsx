@@ -1,8 +1,10 @@
 /** One readable view per AI artifact shown in the project details drawer. */
 import {
-  Activity, AlertTriangle, Archive, Box, Cloud, Code, Cpu, Database, DollarSign, Globe, HardDrive, KeyRound, Layers, Lock,
+  Activity, AlertTriangle, Archive, Box, Code, Cpu, Database, Globe, HardDrive, KeyRound, Layers, Lock,
   Monitor, Network, Server, Shield, Smartphone, Sparkles, Zap, type LucideIcon,
 } from 'lucide-react';
+import TechLogo, { findTechLogo } from '@/components/TechLogo';
+import { CostIcon, PrometheusIcon, ServicesIcon, TerraformIcon, type IconComponent } from '@/components/BrandIcons';
 import type { DeploymentPlan, DiscoveredApp, ProjectAnalysis, StaticAnalysisData } from '@/api';
 import {
   asText, columnTotal, composeServices, dockerfileFacts, formatUsd, humanize, MONTHLY, parseCost, parseKubernetes,
@@ -42,11 +44,11 @@ export function OverviewView({ description, plan, analysis, stats, onOpen }: {
   const cost = parseCost(plan?.cost_estimate);
   const monthly = cost && headlineCost(cost);
   const alerts = parseMonitoring(plan?.monitoring)?.alerts.length ?? 0;
-  const tiles: { section: keyof typeof SECTION_TONE; label: string; value: string; icon: LucideIcon }[] = [
-    ...(services.length ? [{ section: 'discovered_apps' as const, label: services.length === 1 ? 'Service found' : 'Services found', value: String(services.length), icon: Layers }] : []),
-    ...(resources ? [{ section: 'terraform' as const, label: 'AWS resources planned', value: String(resources), icon: Cloud }] : []),
-    ...(alerts ? [{ section: 'monitoring' as const, label: alerts === 1 ? 'Alert suggested' : 'Alerts suggested', value: String(alerts), icon: Activity }] : []),
-    ...(monthly ? [{ section: 'cost_estimate' as const, label: 'Estimated per month', value: formatUsd(monthly.amount), icon: DollarSign }] : []),
+  const tiles: { section: keyof typeof SECTION_TONE; label: string; value: string; icon: IconComponent }[] = [
+    ...(services.length ? [{ section: 'discovered_apps' as const, label: services.length === 1 ? 'Service found' : 'Services found', value: String(services.length), icon: ServicesIcon }] : []),
+    ...(resources ? [{ section: 'terraform' as const, label: 'AWS resources planned', value: String(resources), icon: TerraformIcon }] : []),
+    ...(alerts ? [{ section: 'monitoring' as const, label: alerts === 1 ? 'Alert suggested' : 'Alerts suggested', value: String(alerts), icon: PrometheusIcon }] : []),
+    ...(monthly ? [{ section: 'cost_estimate' as const, label: 'Estimated per month', value: formatUsd(monthly.amount), icon: CostIcon }] : []),
   ];
   const language = summary?.primary_language ?? analysis?.language;
   const framework = summary?.primary_framework ?? analysis?.framework;
@@ -82,7 +84,7 @@ export function OverviewView({ description, plan, analysis, stats, onOpen }: {
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {tiles.map(({ section, label, value, icon: Icon }) => (
             <button key={section} type="button" onClick={() => onOpen(section)} className={`${SECTION_TONE[section]} flex flex-col items-start rounded-xl border border-(--tone-line) bg-(--tone-bg) p-3.5 text-left transition-colors hover:border-(--tone-fill)`}>
-              <Icon size={17} className="text-(--tone)" />
+              <Icon size={22} className="text-(--tone)" />
               <span className="mt-2 block text-2xl font-semibold text-(--tone)">{value}</span>
               <span className="block text-[13px] text-gray-600">{label}</span>
             </button>
@@ -196,10 +198,13 @@ export function ServicesView({ apps }: { apps: DiscoveredApp[] }) {
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {items.map((app, i) => {
                 const type = typeOf(app);
+                const logo = findTechLogo(app.tech) ?? findTechLogo(app.name);
                 return (
                   <div key={i} className="card p-4">
                     <div className="flex items-start gap-3">
-                      <IconTile icon={type?.icon ?? Box} />
+                      {logo
+                        ? <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white"><TechLogo logo={logo} /></span>
+                        : <IconTile icon={type?.icon ?? Box} />}
                       <div className="min-w-0">
                         <p className="break-words text-sm font-semibold text-gray-800">{app.name}</p>
                         <p className="text-[13px] text-gray-500">{type?.label ?? humanize(String(app.type || 'Service'))}</p>

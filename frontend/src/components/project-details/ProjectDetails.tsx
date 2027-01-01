@@ -1,8 +1,9 @@
 /** Section menu and content of the project details drawer. */
-import {
-  Activity, Box, Cloud, Cpu, DollarSign, GitBranch, Layers, Network, Server, Shield, type LucideIcon,
-} from 'lucide-react';
 import type { DeploymentPlan, Project } from '@/api';
+import {
+  ArchitectureIcon, CostIcon, DockerIcon, GitHubActionsIcon, KubernetesIcon, OverviewIcon, PrometheusIcon,
+  SecurityIcon, ServicesIcon, TerraformIcon, type IconComponent,
+} from '@/components/BrandIcons';
 import ArchitectureDiagram from '@/components/ArchitectureDiagram';
 import { ProjectCIPipelines } from '@/components/ContinuousDeployment';
 import { asText, isObject, toObject, unavailableReason } from './parse';
@@ -11,17 +12,17 @@ import { SECTION_TONE, CostView, DockerView, KubernetesView, MonitoringView, Ove
 
 export type DetailSection = Exclude<keyof DeploymentPlan, 'strategy'>;
 
-const SECTIONS: { key: DetailSection; group: string; label: string; title: string; about: string; icon: LucideIcon }[] = [
-  { key: 'analysis', group: 'Your project', label: 'Overview', title: 'Project overview', about: 'What Infra Genie learned from reading your code.', icon: Cpu },
-  { key: 'discovered_apps', group: 'Your project', label: 'Services', title: 'Services', about: 'The separate parts that make up your application.', icon: Layers },
-  { key: 'architecture', group: 'Your project', label: 'Architecture', title: 'Architecture', about: 'How the parts of your application work together.', icon: Network },
-  { key: 'docker', group: 'Deployment files', label: 'Docker', title: 'Docker', about: 'Packages your app so it runs the same way everywhere.', icon: Box },
-  { key: 'terraform', group: 'Deployment files', label: 'Terraform', title: 'Terraform', about: 'The AWS infrastructure your app needs, written as code.', icon: Cloud },
-  { key: 'kubernetes', group: 'Deployment files', label: 'Kubernetes', title: 'Kubernetes', about: 'Files for running your app on a Kubernetes cluster.', icon: Server },
-  { key: 'cicd', group: 'Deployment files', label: 'CI/CD', title: 'CI/CD', about: 'Deploys new versions automatically when your code changes.', icon: GitBranch },
-  { key: 'monitoring', group: 'Recommendations', label: 'Monitoring', title: 'Monitoring', about: 'How to find out quickly when something goes wrong.', icon: Activity },
-  { key: 'security', group: 'Recommendations', label: 'Security', title: 'Security', about: 'Steps that help protect your app and its data.', icon: Shield },
-  { key: 'cost_estimate', group: 'Recommendations', label: 'Cost', title: 'Cost estimate', about: 'What running this on AWS might cost.', icon: DollarSign },
+const SECTIONS: { key: DetailSection; group: string; label: string; title: string; about: string; icon: IconComponent }[] = [
+  { key: 'analysis', group: 'Your project', label: 'Overview', title: 'Project overview', about: 'What Infra Genie learned from reading your code.', icon: OverviewIcon },
+  { key: 'discovered_apps', group: 'Your project', label: 'Services', title: 'Services', about: 'The separate parts that make up your application.', icon: ServicesIcon },
+  { key: 'architecture', group: 'Your project', label: 'Architecture', title: 'Architecture', about: 'How the parts of your application work together.', icon: ArchitectureIcon },
+  { key: 'docker', group: 'Deployment files', label: 'Docker', title: 'Docker', about: 'Packages your app so it runs the same way everywhere.', icon: DockerIcon },
+  { key: 'terraform', group: 'Deployment files', label: 'Terraform', title: 'Terraform', about: 'The AWS infrastructure your app needs, written as code.', icon: TerraformIcon },
+  { key: 'kubernetes', group: 'Deployment files', label: 'Kubernetes', title: 'Kubernetes', about: 'Files for running your app on a Kubernetes cluster.', icon: KubernetesIcon },
+  { key: 'cicd', group: 'Deployment files', label: 'CI/CD', title: 'CI/CD', about: 'Deploys new versions automatically when your code changes.', icon: GitHubActionsIcon },
+  { key: 'monitoring', group: 'Recommendations', label: 'Monitoring', title: 'Monitoring', about: 'How to find out quickly when something goes wrong.', icon: PrometheusIcon },
+  { key: 'security', group: 'Recommendations', label: 'Security', title: 'Security', about: 'Steps that help protect your app and its data.', icon: SecurityIcon },
+  { key: 'cost_estimate', group: 'Recommendations', label: 'Cost', title: 'Cost estimate', about: 'What running this on AWS might cost.', icon: CostIcon },
 ];
 
 function hasSection(plan: DeploymentPlan, key: DetailSection) {
@@ -61,7 +62,7 @@ export function ProjectDetailsNav({ plan, section, onOpen }: {
                   section === key ? 'bg-(--tone-bg) font-medium text-(--tone)' : 'text-gray-600 hover:bg-gray-50 hover:text-gray-800'
                 }`}
               >
-                <Icon size={16} className="shrink-0" />{label}
+                <Icon size={18} className="shrink-0" />{label}
               </button>
             ))}
           </div>
@@ -120,7 +121,7 @@ export default function ProjectDetails({ project, plan, section, onOpen }: {
   return (
     <div key={section} className={SECTION_TONE[section]}>
       <header className="mb-5 flex items-center gap-3.5 rounded-xl border border-(--tone-line) bg-(--tone-bg) px-4 py-3">
-        <info.icon size={24} strokeWidth={1.8} className="shrink-0 text-(--tone)" />
+        <info.icon size={28} strokeWidth={1.8} className="shrink-0 text-(--tone)" />
         <div className="min-w-0">
           <h3 className="text-xl font-semibold tracking-tight text-(--tone)">{info.title}</h3>
           <p className="text-sm text-gray-600">{info.about}</p>
