@@ -285,6 +285,7 @@ You need **Docker Desktop**, **Python 3.10+**, **Node.js 18+**, and access to an
 Tips:
 
 - **No email server?** Leave `SMTP_HOST` empty and the sign-up code (OTP) is printed in the backend console instead.
+- **"Context window is too small"?** The model server accepts too few tokens per request. Large projects are split to fit automatically, but start vLLM with `--max-model-len 32768` or more for best results (Terraform for unusual projects needs it).
 - **AI timing out?** Raise `LLM_TIMEOUT` or lower `LLM_MAX_CONCURRENCY` in `.env` (slow GPUs struggle when many agents run at once).
 - **Deploying to real AWS** requires the AWS settings at the bottom of `.env.example`, plus a connected AWS account.
 

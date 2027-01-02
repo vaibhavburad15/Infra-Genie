@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     llm_model: str
     llm_timeout: float = 300.0                 # LLM_TIMEOUT
     llm_max_concurrency: int = 4               # LLM_MAX_CONCURRENCY
+    # Tokens the model server accepts per request (prompt + answer).
+    # 0 = ask the server (vLLM reports it). LLM_CONTEXT_WINDOW
+    llm_context_window: int = 0
     llm_stream_to_logs: bool = True            # LLM_STREAM_TO_LOGS — pipe chunks into SSE
 
     # ── Repository cloning ────────────────────────────────────────────────────

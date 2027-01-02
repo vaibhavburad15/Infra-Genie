@@ -47,7 +47,7 @@ except ImportError:  # pragma: no cover
     _GIT_AVAILABLE = False
 
 from core.config import settings
-from core.llm import check_llm_health, LLMUnavailableError
+from core.llm import check_llm_health, LLMContextError, LLMUnavailableError
 from analysis.service_discovery import build_llm_evidence
 from analysis.static_analysis import analyze_repo_static
 
@@ -449,6 +449,9 @@ def task_analyze_project(project_id: str) -> None:
         except LLMUnavailableError as e:
             log(LOG_KIND_ERROR, "InfraGenie", "Agent pipeline failed: " + str(e))
             log(LOG_KIND_ERROR, "InfraGenie",
+                "The LLM is reachable, but this request does not fit its context window. "
+                "Raise --max-model-len on the model server and retry."
+                if isinstance(e, LLMContextError) else
                 "Cannot build deployment plan without LLM. Fix LLM connectivity and retry.")
             project.status = ProjectStatus.failed
             db.commit()

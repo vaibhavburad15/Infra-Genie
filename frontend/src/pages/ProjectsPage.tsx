@@ -382,7 +382,7 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
           <div className="w-14 h-14 rounded-xl bg-red-50 flex items-center justify-center mb-4">
             <AlertTriangle size={24} className="text-red-500" />
           </div>
-          <p className="text-gray-800 text-sm font-semibold">Analysis failed — LLM unreachable</p>
+          <p className="text-gray-800 text-sm font-semibold">Analysis failed</p>
           <p className="text-gray-500 text-xs mt-1 max-w-sm">
             {lastError?.message || 'The LLM service could not be reached. Check that your backend worker is running and the model endpoint is configured correctly.'}
           </p>

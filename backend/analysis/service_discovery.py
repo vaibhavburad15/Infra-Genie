@@ -392,8 +392,10 @@ def _redact(text: str) -> str:
 
 
 def build_llm_evidence(source: str | Path, services: list[dict[str, Any]], budget: int = 28_000) -> dict[str, Any]:
-    """What the LLM needs to judge services itself: {"text", "files", "dirs"}.
+    """What the LLM needs to judge services itself: {"text", "parts", "files", "dirs"}.
 
+    `parts` is `text` in pieces (file tree first, then one per file), so that
+    a project larger than the model's context window can be sent in batches.
     Secrets are redacted and .env files contribute variable names only.
     """
     repo = _Repo(Path(source))
@@ -438,7 +440,7 @@ def build_llm_evidence(source: str | Path, services: list[dict[str, Any]], budge
         add(rel, text[:1_200] + (f"\n…\n{listen[:300]}" if listen else ""), 1_600)
     for rel in ("README.md", "readme.md"):
         add(rel, repo.text(rel, 6_000), 2_500)
-    return {"text": "\n\n".join(parts), "files": sorted(repo.fileset), "dirs": sorted(repo.dirs)}
+    return {"text": "\n\n".join(parts), "parts": parts, "files": sorted(repo.fileset), "dirs": sorted(repo.dirs)}
 
 
 # ── Step 3: checked result ───────────────────────────────────────────────────

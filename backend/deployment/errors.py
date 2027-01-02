@@ -104,7 +104,8 @@ def classify_failure(
 
     # ── AI model server ───────────────────────────────────────────────────────
     url = re.search(r"https?://[^\s,]+?(?=[.,]?\s|$)", text)
-    if kind == "llm_unavailable" or re.search(r"LLM service|LLM at |LLM stream error", text):
+    if kind == "llm_unavailable" or re.search(
+            r"LLM service|LLM at |LLM stream error|context window is too small", text):
         server = url.group(0) if url else "the configured LLM_BASE_URL"
         if "Could not connect" in text or "Could not reach" in text:
             return _failure(
@@ -126,8 +127,8 @@ def classify_failure(
                 "Set LLM_API_KEY in .env to the server's key and restart the API and worker.",
                 [retry], raw,
             )
-        if "max_model_len" in text or "max_tokens" in text:
-            limit = re.search(r"max_model_len=(\d+)", text)
+        if re.search(r"context window is too small|maximum context length|max_model_len|max_tokens", text):
+            limit = re.search(r"(?:max_model_len=|context length is |server accepts )(\d+)", text)
             return _failure(
                 stage, "AI model context window is too small",
                 f"The model server allows only {limit.group(1) if limit else 'a few thousand'} tokens per request.",
