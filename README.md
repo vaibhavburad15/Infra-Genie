@@ -415,6 +415,20 @@ The worker processes long-running jobs such as:
 
 ---
 
+## Start the Monitor
+
+Open another terminal in `backend`, activate the environment and run:
+
+```bash
+python monitor.py
+```
+
+It checks every deployed project from outside AWS every 30 seconds and records outages.
+It only needs the database. Keep it running on an always-on server: while it is stopped,
+projects show the status **Unknown**. Starting a second copy is harmless, it waits for the first.
+
+---
+
 # 🎨 Frontend
 
 Open another terminal:
@@ -591,6 +605,12 @@ Run the worker:
 
 ```bash
 python worker.py
+```
+
+Run the monitor:
+
+```bash
+python monitor.py
 ```
 
 Run the frontend:

@@ -23,8 +23,10 @@ function PlainArtifact({ value, name }: { value: unknown; name: string }) {
 }
 
 /** Menu group color of every section; defined in index.css. */
-export const SECTION_TONE: Record<Exclude<keyof DeploymentPlan, 'strategy'>, string> = {
-  analysis: 'tone-blue', discovered_apps: 'tone-blue', architecture: 'tone-blue',
+export type DetailSection = Exclude<keyof DeploymentPlan, 'strategy'> | 'live';
+
+export const SECTION_TONE: Record<DetailSection, string> = {
+  analysis: 'tone-blue', discovered_apps: 'tone-blue', architecture: 'tone-blue', live: 'tone-blue',
   docker: 'tone-orange', terraform: 'tone-orange', kubernetes: 'tone-orange', cicd: 'tone-orange',
   monitoring: 'tone-teal', security: 'tone-teal', cost_estimate: 'tone-teal',
 };
@@ -36,7 +38,7 @@ export function OverviewView({ description, plan, analysis, stats, onOpen }: {
   plan?: DeploymentPlan;
   analysis?: ProjectAnalysis;
   stats?: StaticAnalysisData | null;
-  onOpen: (section: keyof DeploymentPlan) => void;
+  onOpen: (section: DetailSection) => void;
 }) {
   const summary = stats?.summary;
   const services = plan?.discovered_apps ?? [];
@@ -44,7 +46,7 @@ export function OverviewView({ description, plan, analysis, stats, onOpen }: {
   const cost = parseCost(plan?.cost_estimate);
   const monthly = cost && headlineCost(cost);
   const alerts = parseMonitoring(plan?.monitoring)?.alerts.length ?? 0;
-  const tiles: { section: keyof typeof SECTION_TONE; label: string; value: string; icon: IconComponent }[] = [
+  const tiles: { section: DetailSection; label: string; value: string; icon: IconComponent }[] = [
     ...(services.length ? [{ section: 'discovered_apps' as const, label: services.length === 1 ? 'Service found' : 'Services found', value: String(services.length), icon: ServicesIcon }] : []),
     ...(resources ? [{ section: 'terraform' as const, label: 'AWS resources planned', value: String(resources), icon: TerraformIcon }] : []),
     ...(alerts ? [{ section: 'monitoring' as const, label: alerts === 1 ? 'Alert suggested' : 'Alerts suggested', value: String(alerts), icon: PrometheusIcon }] : []),

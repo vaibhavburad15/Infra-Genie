@@ -2004,3 +2004,7 @@ app.include_router(readiness_router)
 # ── CI/CD (GitHub Actions continuous deployment) ──────────────────────────────
 from api.cicd import router as cicd_router
 app.include_router(cicd_router)
+
+# ── Live monitoring of deployed projects (checks are made by monitor.py) ──────
+from api.monitoring import router as monitoring_router
+app.include_router(monitoring_router)

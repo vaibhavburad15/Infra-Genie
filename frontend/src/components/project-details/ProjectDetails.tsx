@@ -1,32 +1,34 @@
 /** Section menu and content of the project details drawer. */
 import type { DeploymentPlan, Project } from '@/api';
 import {
-  ArchitectureIcon, CostIcon, DockerIcon, GitHubActionsIcon, KubernetesIcon, OverviewIcon, PrometheusIcon,
+  ArchitectureIcon, CostIcon, DockerIcon, GitHubActionsIcon, KubernetesIcon, LiveIcon, OverviewIcon, PrometheusIcon,
   SecurityIcon, ServicesIcon, TerraformIcon, type IconComponent,
 } from '@/components/BrandIcons';
 import ArchitectureDiagram from '@/components/ArchitectureDiagram';
 import { ProjectCIPipelines } from '@/components/ContinuousDeployment';
+import ProjectMonitor from '@/components/monitoring/ProjectMonitor';
 import { asText, isObject, toObject, unavailableReason } from './parse';
 import { CopyButton, CodeBlock, Disclosure, Markdown, Note } from './shared';
-import { SECTION_TONE, CostView, DockerView, KubernetesView, MonitoringView, OverviewView, SecurityView, ServicesView, TerraformView } from './views';
+import { SECTION_TONE, type DetailSection, CostView, DockerView, KubernetesView, MonitoringView, OverviewView, SecurityView, ServicesView, TerraformView } from './views';
 
-export type DetailSection = Exclude<keyof DeploymentPlan, 'strategy'>;
+export type { DetailSection };
 
 const SECTIONS: { key: DetailSection; group: string; label: string; title: string; about: string; icon: IconComponent }[] = [
   { key: 'analysis', group: 'Your project', label: 'Overview', title: 'Project overview', about: 'What Infra Genie learned from reading your code.', icon: OverviewIcon },
   { key: 'discovered_apps', group: 'Your project', label: 'Services', title: 'Services', about: 'The separate parts that make up your application.', icon: ServicesIcon },
   { key: 'architecture', group: 'Your project', label: 'Architecture', title: 'Architecture', about: 'How the parts of your application work together.', icon: ArchitectureIcon },
+  { key: 'live', group: 'Your project', label: 'Live monitoring', title: 'Live monitoring', about: 'How your deployed app is doing right now.', icon: LiveIcon },
   { key: 'docker', group: 'Deployment files', label: 'Docker', title: 'Docker', about: 'Packages your app so it runs the same way everywhere.', icon: DockerIcon },
   { key: 'terraform', group: 'Deployment files', label: 'Terraform', title: 'Terraform', about: 'The AWS infrastructure your app needs, written as code.', icon: TerraformIcon },
   { key: 'kubernetes', group: 'Deployment files', label: 'Kubernetes', title: 'Kubernetes', about: 'Files for running your app on a Kubernetes cluster.', icon: KubernetesIcon },
   { key: 'cicd', group: 'Deployment files', label: 'CI/CD', title: 'CI/CD', about: 'Deploys new versions automatically when your code changes.', icon: GitHubActionsIcon },
-  { key: 'monitoring', group: 'Recommendations', label: 'Monitoring', title: 'Monitoring', about: 'How to find out quickly when something goes wrong.', icon: PrometheusIcon },
+  { key: 'monitoring', group: 'Recommendations', label: 'Monitoring setup', title: 'Monitoring setup', about: 'Suggested alerts and tools for your own monitoring.', icon: PrometheusIcon },
   { key: 'security', group: 'Recommendations', label: 'Security', title: 'Security', about: 'Steps that help protect your app and its data.', icon: SecurityIcon },
   { key: 'cost_estimate', group: 'Recommendations', label: 'Cost', title: 'Cost estimate', about: 'What running this on AWS might cost.', icon: CostIcon },
 ];
 
 function hasSection(plan: DeploymentPlan, key: DetailSection) {
-  if (key === 'analysis' || key === 'cicd') return true;
+  if (key === 'analysis' || key === 'cicd' || key === 'live') return true;
   if (key === 'discovered_apps') return !!plan.discovered_apps?.length;
   return !!plan[key];
 }
@@ -78,8 +80,9 @@ function SectionBody({ project, plan, section, onOpen }: {
   if (section === 'analysis') {
     const analysis = plan.analysis ?? project.analysis_result;
     // Rows analysed before the schema change keep the statistics on the project.
-    return <OverviewView description={project.description} plan={plan} analysis={analysis} stats={analysis?.static ?? project.detailed_analysis} onOpen={(s) => onOpen(s as DetailSection)} />;
+    return <OverviewView description={project.description} plan={plan} analysis={analysis} stats={analysis?.static ?? project.detailed_analysis} onOpen={onOpen} />;
   }
+  if (section === 'live') return <ProjectMonitor projectId={project.id} />;
   if (section === 'cicd') return <ProjectCIPipelines projectId={project.id} />;
   if (section === 'discovered_apps') return <ServicesView apps={plan.discovered_apps ?? []} />;
 
@@ -113,7 +116,7 @@ export default function ProjectDetails({ project, plan, section, onOpen }: {
   project: Project; plan: DeploymentPlan; section: DetailSection; onOpen: (section: DetailSection) => void;
 }) {
   const info = SECTIONS.find((s) => s.key === section)!;
-  const value: unknown = plan[section];
+  const value: unknown = section === 'live' ? null : plan[section];
   const json = toObject(value);
   const original = WITH_ORIGINAL.includes(section) && value && unavailableReason(value) === null
     ? (json ? JSON.stringify(json, null, 2) : asText(value))

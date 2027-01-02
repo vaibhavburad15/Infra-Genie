@@ -866,6 +866,117 @@ export async function getMetricsOverview(): Promise<MetricsOverview> {
   return request<MetricsOverview>('/metrics/overview');
 }
 
+// ── Live monitoring (per project) ─────────────────────────────────────────────
+
+export type MonitorStatus = 'up' | 'down' | 'unknown' | 'pending' | 'not_deployed';
+export type MonitorRange = '1h' | '6h' | '24h' | '7d';
+
+export interface MonitorPart {
+  key: 'frontend' | 'backend';
+  label: string;
+  url: string;
+  path: string;
+  custom_path: boolean;
+  /** True when error answers such as 404 also count as down. */
+  strict: boolean;
+  status: MonitorStatus;
+  reason: string | null;
+  since: string | null;
+  checked_at: string | null;
+  status_code: number | null;
+  response_ms: number | null;
+  // Only on the single-project answer:
+  uptime_24h?: number | null;
+  uptime_7d?: number | null;
+  average_ms?: number | null;
+  timeline?: { t: number; checks: number; failed: number }[];
+}
+
+interface MonitorState {
+  id: string;
+  name: string;
+  environment: string | null;
+  region: string | null;
+  status: MonitorStatus;
+  since: string | null;
+  reason: string | null;
+  parts: MonitorPart[];
+}
+
+export interface MonitoredProjectRow extends MonitorState {
+  uptime_24h: number | null;
+  response_ms: number | null;
+}
+
+export interface MonitoredProject extends MonitorState {
+  deployed_at: string | null;
+  check_interval_seconds: number;
+  can_manage: boolean;
+  uptime: Record<'24h' | '7d', { percent: number | null; since: string } | null>;
+  outages: {
+    id: string; part: string; label: string; error: string | null;
+    started_at: string; ended_at: string | null; end_reason: 'recovered' | 'stopped' | null;
+  }[];
+}
+
+export interface MonitorChart {
+  id: string;
+  title: string;
+  about: string;
+  unit: 'count' | 'percent' | 'ms' | 'gb';
+  kind: 'bar' | 'line';
+  /** Points are [unix seconds, value]; null means nothing was measured. */
+  series: { part: string; label?: string; points: [number, number | null][] }[];
+}
+
+export interface MonitorCharts {
+  period_seconds: number;
+  charts: MonitorChart[];
+  notes: string[];
+  aws_error: string | null;
+}
+
+export interface MonitorLogLine { id: string; at: number; message: string; is_error: boolean }
+
+export interface MonitorLogs {
+  available: boolean;
+  reason: string | null;
+  lines: MonitorLogLine[];
+  next_before: number | null;
+  searched_to: number | null;
+}
+
+export async function listMonitoredProjects(): Promise<MonitoredProjectRow[]> {
+  return request<MonitoredProjectRow[]>('/api/monitoring/projects');
+}
+
+export async function getMonitoredProject(projectId: string): Promise<MonitoredProject> {
+  return request<MonitoredProject>(`/api/monitoring/projects/${projectId}`);
+}
+
+export async function getMonitorCharts(projectId: string, range: MonitorRange): Promise<MonitorCharts> {
+  return request<MonitorCharts>(`/api/monitoring/projects/${projectId}/metrics?range=${range}`);
+}
+
+export async function getMonitorLogs(
+  projectId: string, { q, errors, before }: { q: string; errors: boolean; before: number | null },
+): Promise<MonitorLogs> {
+  const params = new URLSearchParams({ q, errors: String(errors) });
+  if (before !== null) params.set('before', String(before));
+  return request<MonitorLogs>(`/api/monitoring/projects/${projectId}/logs?${params}`);
+}
+
+/** Tries the address first; one that fails is saved only with `force`. Null returns to automatic. */
+export async function setMonitorPath(
+  projectId: string, part: string, path: string | null, force: boolean,
+): Promise<{ saved: boolean; path: string; error: string | null }> {
+  return request(`/api/monitoring/projects/${projectId}/parts/${part}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, force }),
+  });
+}
+
 // ── Security and cost overviews ───────────────────────────────────────────────
 
 export interface ScannedAccount {

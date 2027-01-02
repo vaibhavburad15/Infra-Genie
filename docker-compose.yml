@@ -40,6 +40,16 @@ services:
       - ./backend:/app
       - terraform_artifacts:/root/deployment_output
 
+  monitor:
+    build: ./backend
+    command: python monitor.py
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      - postgres
+    volumes:
+      - ./backend:/app
+
   frontend:
     build: ./frontend
     ports:

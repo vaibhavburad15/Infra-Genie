@@ -26,11 +26,9 @@ import AnsiblePage from '@/pages/AnsiblePage';
 type Page = 'dashboard' | 'projects' | 'deployments' | 'ansible' | 'agents' | 'monitoring' | 'insights' | 'pipelines' | 'security' | 'cost' | 'reports' | 'settings' | 'cloud-accounts';
 
 /** Sub-page state for pages that need a selected-item context. */
-interface SubPageState {
-  page: 'deployment-review' | 'deployment-results';
-  deploymentId: string;
-  projectName?: string;
-}
+type SubPageState =
+  | { page: 'deployment-review' | 'deployment-results'; deploymentId: string; projectName?: string }
+  | { page: 'project-monitoring'; projectId: string; projectName?: string };
 
 const pageMeta: Record<Page, { title: string }> = {
   dashboard: { title: 'Overview' },
@@ -50,7 +48,8 @@ const pageMeta: Record<Page, { title: string }> = {
 
 // ── URL ⇄ workspace state ────────────────────────────────────────────────────
 // Signed-in URLs look like /workspace/<orgId>/<tab>, with deployment sub-pages
-// at /workspace/<orgId>/deployments/<deploymentId>/(review|results).
+// at /workspace/<orgId>/deployments/<deploymentId>/(review|results) and one
+// project's monitoring at /workspace/<orgId>/monitoring/<projectId>.
 
 /** URL segment for each page; the dashboard shows as "overview" to match its label. */
 const pageSlug: Record<Page, string> = {
@@ -77,6 +76,9 @@ const WORKSPACE_PREFIX = '/workspace/';
 
 function buildWorkspacePath(workspaceId: string, page: Page, subPage: SubPageState | null): string {
   const base = `${WORKSPACE_PREFIX}${encodeURIComponent(workspaceId)}`;
+  if (subPage?.page === 'project-monitoring') {
+    return `${base}/${pageSlug.monitoring}/${encodeURIComponent(subPage.projectId)}`;
+  }
   if (subPage) {
     const action = subPage.page === 'deployment-results' ? 'results' : 'review';
     return `${base}/${pageSlug.deployments}/${encodeURIComponent(subPage.deploymentId)}/${action}`;
@@ -89,7 +91,7 @@ function parseWorkspacePath(pathname: string): { page: Page; subPage: SubPageSta
   const fallback = { page: 'dashboard' as Page, subPage: null };
   if (!pathname.startsWith(WORKSPACE_PREFIX)) return fallback;
 
-  // ['<orgId>', '<tab>', '<deploymentId>?', '<action>?']
+  // ['<orgId>', '<tab>', '<deploymentId or projectId>?', '<action>?']
   const [, tab, deploymentId, action] = pathname.slice(WORKSPACE_PREFIX.length).split('/');
   const page = slugToPage[tab ?? ''];
   if (!page) return fallback;
@@ -102,6 +104,9 @@ function parseWorkspacePath(pathname: string): { page: Page; subPage: SubPageSta
         deploymentId: decodeURIComponent(deploymentId),
       },
     };
+  }
+  if (page === 'monitoring' && deploymentId) {
+    return { page, subPage: { page: 'project-monitoring', projectId: decodeURIComponent(deploymentId) } };
   }
   return { page, subPage: null };
 }
@@ -247,7 +252,9 @@ function Dashboard({ workspaceId }: { workspaceId: string }) {
     mainRef.current?.scrollTo({ top: 0 });
   }, [activePage, subPage]);
 
-  const crumbs = subPage
+  const crumbs = subPage?.page === 'project-monitoring'
+    ? [pageMeta.monitoring.title, subPage.projectName ?? 'Project']
+    : subPage
     ? [
         pageMeta.deployments.title,
         subPage.page === 'deployment-results' ? 'Deployment Results' : 'Review Deployment',
@@ -289,7 +296,14 @@ function Dashboard({ workspaceId }: { workspaceId: string }) {
         );
       case 'ansible': return <AnsiblePage />;
       case 'agents': return <AgentsPage />;
-      case 'monitoring': return <MonitoringPage />;
+      case 'monitoring': return (
+        <MonitoringPage
+          projectId={subPage?.page === 'project-monitoring' ? subPage.projectId : undefined}
+          projectName={subPage?.projectName}
+          onOpen={(projectId, projectName) => setSubPage({ page: 'project-monitoring', projectId, projectName })}
+          onBack={closeSubPage}
+        />
+      );
       case 'security': return <SecurityPage />;
       case 'cost': return <CostPage onViewResults={openDeploymentResults} />;
       case 'insights': return <InsightsPage onNavigate={handleNavigate} onViewResults={openDeploymentResults} />;
