@@ -547,6 +547,8 @@ def task_run_deployment(deployment_id: str) -> None:
         start_artifact_prebuild,
     )
 
+    from deployment.reports import save_report
+
     db = _get_sync_session()
     apply_start: Optional[datetime] = None
     env: Optional[dict] = None
@@ -885,6 +887,7 @@ def task_run_deployment(deployment_id: str) -> None:
 
     finally:
         db.close()
+        save_report(deployment_id)
 
 
 def task_rollback_deployment(deployment_id: str) -> None:
@@ -906,6 +909,8 @@ def task_rollback_deployment(deployment_id: str) -> None:
     from deployment.planner import (
         TerraformError, assume_role_environment, deployment_workspace, destroy_infrastructure,
     )
+
+    from deployment.reports import save_report
 
     db = _get_sync_session()
     started = datetime.utcnow()
@@ -1002,6 +1007,7 @@ def task_rollback_deployment(deployment_id: str) -> None:
         _log.info("[ROLLBACK] success | deployment_id=%s | destroyed=%d", deployment_id, len(destroyed))
     finally:
         db.close()
+        save_report(deployment_id)
 
 
 def task_check_rollback(deployment_id: str, check_id: str) -> None:
@@ -1155,6 +1161,39 @@ _S3_HOSTING_NOTE = (
     "balancer, both over HTTP only (no HTTPS, no CDN). To get CloudFront, request access under "
     "Cloud Accounts > Production readiness."
 )
+_GATEWAY_HOSTING_NOTE = (
+    "AWS does not allow this account to create CloudFront resources yet, and this frontend calls its "
+    "backend at its own address. The site and its API are served together over HTTPS through Amazon API "
+    "Gateway instead (no CDN; live connections such as chat use slower polling). To get CloudFront, "
+    "request access under Cloud Accounts > Production readiness."
+)
+
+
+def _read_source_facts(project: Any, strategy: Any) -> tuple[Optional[Path], dict]:
+    """(source folder, facts from it) for a plan that runs the app on a server.
+
+    Reading it now also finds a missing repository before anything is created
+    in AWS: the deployment builds from the same source later.
+    """
+    from deployment.adapter import _frontend_dir, _project_source_dir
+    from deployment.planner import TerraformError
+    from deployment.source_facts import read_source_facts
+
+    targets = {c.target.value for c in strategy.components}
+    if not targets & {"ecs_fargate", "ec2"}:
+        return None, {}
+    try:
+        source_dir = _project_source_dir(str(project.file_path or project.github_url or ""))
+    except Exception as exc:
+        raise TerraformError(f"The project's source code could not be read: {exc}",
+                             error_kind="workspace_error") from exc
+    frontend_dir = None
+    if "s3_cloudfront" in targets:
+        try:
+            frontend_dir = _frontend_dir(source_dir)
+        except RuntimeError:
+            pass  # reported by the site build
+    return source_dir, read_source_facts(source_dir, frontend_dir)
 
 
 def _choose_static_hosting(db: Session, account: Any, strategy: Any, artifacts: dict,
@@ -1180,7 +1219,8 @@ def _choose_static_hosting(db: Session, account: Any, strategy: Any, artifacts: 
         if access.get("state") == ACTION_NEEDED:
             artifacts = {**artifacts, "static_hosting": "s3_website"}
     if artifacts.get("static_hosting") == "s3_website":
-        strategy.limitations.append(_S3_HOSTING_NOTE)
+        one_address = {"s3_cloudfront", "ecs_fargate"} <= targets and (artifacts.get("source_facts") or {}).get("api_paths")
+        strategy.limitations.append(_GATEWAY_HOSTING_NOTE if one_address else _S3_HOSTING_NOTE)
     return artifacts
 
 
@@ -1260,6 +1300,8 @@ def task_plan_deployment(deployment_id: str) -> None:
             deployment_plan=artifacts,
             infra_profile=project.infra_profile,
         )
+        source_dir, source_facts = _read_source_facts(project, strategy)
+        artifacts = {**artifacts, "source_facts": source_facts}
         # AWS refuses new CloudFront resources on unverified accounts. Find out
         # now: discovering it during apply leaves a half-created deployment.
         artifacts = _choose_static_hosting(db, account, strategy, artifacts, project.infra_profile)
@@ -1348,7 +1390,7 @@ def task_plan_deployment(deployment_id: str) -> None:
                 workspace,
                 app_name=project.name,
                 source=source,
-                source_dir=_project_source_dir(source),
+                source_dir=source_dir or _project_source_dir(source),
                 health_path=ec2_health or "/",
             )
             with (workspace / "terraform" / "terraform.tfvars").open("a", encoding="utf-8") as tfvars:

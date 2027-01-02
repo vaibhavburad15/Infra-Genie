@@ -403,7 +403,7 @@ async def terraform_agent(state: Mapping[str, Any]) -> dict:
         "var.docdb_name, one db.t4g.medium aws_docdb_cluster_instance, an aws_docdb_subnet_group "
         "and an aws_docdb_cluster_parameter_group (family docdb5.0) with tls disabled, and "
         "MONGODB_URI = mongodb://user:pass@<cluster endpoint>:27017/<name>?replicaSet=rs0&"
-        "readPreference=secondaryPreferred&retryWrites=false&authSource=admin; "
+        "retryWrites=false&authSource=admin (no readPreference: it breaks transactions); "
         "redis -> a single-node aws_elasticache_cluster "
         "(cache.t3.micro, with an aws_elasticache_subnet_group). Give each its own security "
         "group that admits its port only from the application's security group.\n"

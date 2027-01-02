@@ -9,7 +9,7 @@ import json as _json
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
-from typing import List, Optional, TypedDict
+from typing import Any, List, Optional, TypedDict
 from uuid import UUID
 
 from fastapi import (FastAPI, Depends, HTTPException, UploadFile, File, Request)
@@ -1663,7 +1663,8 @@ def _mask_account(account_id: Optional[str]) -> Optional[str]:
 
 def _extract_endpoint(outputs: dict) -> Optional[str]:
     """Find the primary application endpoint from deployment outputs."""
-    for key in ("endpoint", "cloudfront_url", "alb_dns", "website_url",
+    # frontend_url first: the one address that serves both the site and its API.
+    for key in ("frontend_url", "endpoint", "cloudfront_url", "alb_dns", "website_url",
                 "instance_public_ip", "public_ip"):
         val = outputs.get(key)
         if val and val != "<redacted>":
@@ -1794,8 +1795,9 @@ async def security_overview(current_user: User = Depends(require_user),
 @app.get("/api/cost/overview", tags=["metrics"])
 async def cost_overview(current_user: User = Depends(require_user),
                         db: AsyncSession = Depends(get_db)):
-    """Estimated cost of each deployment, and AWS resources that may be left over."""
+    """Cost of each deployment at AWS list prices, and AWS resources that may be left over."""
     from deployment.cost_overview import billable_resources, deployment_state, seen_in_discovery
+    from deployment.pricing import assumptions, cost_or_none
     from deployment.planner import resource_name_prefix, state_resources
 
     org = await resolve_current_org(current_user, db)
@@ -1805,7 +1807,8 @@ async def cost_overview(current_user: User = Depends(require_user),
     accounts = await _connected_accounts(current_user, db)
     discoveries = {a.id: a.discovery_result for a in accounts}
 
-    rows, prefixes = [], {}
+    by_id = {a.id: a for a in accounts}
+    rows, prefixes, priced = [], {}, []
     for d in deployments:
         if d.project_id not in names:
             continue
@@ -1833,6 +1836,20 @@ async def cost_overview(current_user: User = Depends(require_user),
         }
         rows.append(row)
         prefixes[resource_name_prefix(names[d.project_id], d.id)] = row
+        if resources:
+            priced.append((row, d, by_id.get(d.cloud_account_id), resources))
+
+    async def price(row: dict, d: Deployment, account: Any, resources: list) -> None:
+        # Without AWS's prices the rough estimate from planning stays. A slow
+        # answer still fills the price cache for the next visit.
+        try:
+            cost = await asyncio.wait_for(asyncio.to_thread(cost_or_none, d, account, resources), 12)
+        except asyncio.TimeoutError:
+            return
+        if cost:
+            row.update(monthly_usd_low=cost["total"], monthly_usd_high=cost["max_total"], assumptions=assumptions(cost))
+
+    await asyncio.gather(*(price(*item) for item in priced))
 
     # Newest plan waiting for approval, for projects with nothing in AWS.
     taken = {r["project_id"] for r in rows if r["state"] in ("running", "in_progress", "leftover")}
@@ -1858,10 +1875,48 @@ async def cost_overview(current_user: User = Depends(require_user),
     }
 
 
+@app.get("/api/cost/deployments/{deployment_id}", tags=["metrics"])
+async def deployment_cost_detail(deployment_id: UUID,
+                                 current_user: User = Depends(require_user),
+                                 db: AsyncSession = Depends(get_db)):
+    """What each AWS service of one deployment costs a month."""
+    from core.models import serialize_utc_datetime
+    from deployment.pricing import HOURS, PricingError, deployment_cost
+    from deployment.planner import state_resources
+
+    org = await resolve_current_org(current_user, db)
+    found = (await db.execute(select(Deployment, Project.name).join(Project, Project.id == Deployment.project_id).where(
+        Deployment.id == deployment_id, Deployment.org_id == org.id))).one_or_none()
+    if found is None:
+        raise HTTPException(404, "Deployment not found")
+    d, name = found
+    account = await db.get(CloudAccount, d.cloud_account_id) if d.cloud_account_id else None
+    resources = await asyncio.to_thread(state_resources, d.id)
+    estimate = (d.strategy_json or {}).get("cost_estimate") or {}
+    cost = error = None
+    if resources:
+        try:
+            cost = await asyncio.to_thread(deployment_cost, d, account, resources)
+        except PricingError as exc:
+            error = str(exc)
+    since = d.apply_started_at or d.completed_at
+    return {
+        "id": str(d.id), "project_id": str(d.project_id), "project_name": name, "environment": d.environment,
+        "region": d.region, "status": d.status.value if d.status else None, "in_aws": bool(resources),
+        "cost": cost, "error": error,
+        "created_at": serialize_utc_datetime(since),
+        # Only what is billed by the hour; use so far is not known here.
+        "so_far": round(cost["fixed"] / HOURS * max((datetime.utcnow() - since).total_seconds(), 0) / 3600, 2)
+                  if cost and since else None,
+        "estimate_low": estimate.get("monthly_usd_low"), "estimate_high": estimate.get("monthly_usd_high"),
+        "assumptions": estimate.get("assumptions") or [],
+    }
+
+
 @app.get("/api/insights/overview", tags=["metrics"])
 async def insights_overview(current_user: User = Depends(require_user),
                             db: AsyncSession = Depends(get_db)):
-    """What to do next, and why deployments failed. Uses saved data only."""
+    """What to do next, and why deployments failed. Uses saved data, and AWS prices when they can be read."""
     from aws import readiness
     from core.models import AWSServiceRequest
     from deployment.insights import failure_causes, next_steps
@@ -2008,3 +2063,7 @@ app.include_router(cicd_router)
 # ── Live monitoring of deployed projects (checks are made by monitor.py) ──────
 from api.monitoring import router as monitoring_router
 app.include_router(monitoring_router)
+
+# ── Deployment reports (written when a deployment ends) ───────────────────────
+from api.reports import router as reports_router
+app.include_router(reports_router)

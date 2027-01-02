@@ -125,8 +125,8 @@ def next_steps(*, causes: list[dict[str, Any]], latest: dict[str, tuple[str, str
 
     for row in cost["deployments"]:
         if row["state"] == "leftover":
-            price = (f", about ${round(row['monthly_usd_low'] or 0)}–${round(row['monthly_usd_high'])} a month"
-                     if row["monthly_usd_high"] is not None else "")
+            amounts = dict.fromkeys(f"${round(x or 0)}" for x in (row["monthly_usd_low"], row["monthly_usd_high"]))
+            price = f", about {'–'.join(amounts)} a month" if row["monthly_usd_high"] is not None else ""
             add("now", f"Remove what {row['project_name']} left in AWS",
                 f"Deployment {row['id'][:8]} did not finish, but its resources may still be billed{price}.",
                 "Open deployment", "deployments", row["id"])

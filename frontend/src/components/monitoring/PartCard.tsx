@@ -1,22 +1,32 @@
-/** One part of the app (frontend or backend): state, last 24 hours, health address. */
+/** One part of the app (frontend or backend): state, last 24 hours, health address (a row of the services card). */
 import { useState, type FormEvent } from 'react';
 import { ExternalLink, Globe, Loader2, Pencil, Server } from 'lucide-react';
 import { setMonitorPath, type MonitorPart } from '@/api';
-import { STATUS, dateTime, elapsed, millis, percent } from './format';
+import { STATUS, elapsed, millis, percent } from './format';
 
+/** One bar per half hour; pointing at a bar tells what happened in it. */
 function Timeline({ part }: { part: MonitorPart }) {
+  const [active, setActive] = useState<number | null>(null);
   const cells = part.timeline ?? [];
   const failed = cells.reduce((n, c) => n + c.failed, 0);
+  const size = cells.length > 1 ? cells[1].t - cells[0].t : 1800;
+  const hour = (t: number) => new Date(t * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+  const c = active === null ? null : cells[active];
   return (
     <div>
-      <div className="flex h-8 gap-0.5" role="img" aria-label={`Last 24 hours: ${failed} failed checks`}>
-        {cells.map((c) => {
-          const tone = !c.checks ? 'bg-gray-200' : c.failed === c.checks ? 'bg-red-500' : c.failed ? 'bg-amber-500' : 'bg-emerald-500';
-          const text = !c.checks ? 'not checked' : c.failed ? `${c.failed} of ${c.checks} checks failed` : `all ${c.checks} checks passed`;
-          return <span key={c.t} title={`${dateTime(c.t * 1000)}: ${text}`} className={`h-full min-w-0 flex-1 rounded-xs transition-opacity hover:opacity-70 ${tone}`} />;
+      <div className="flex h-9" role="img" aria-label={`Last 24 hours: ${failed} failed checks`} onPointerLeave={() => setActive(null)}>
+        {cells.map((cell, i) => {
+          const tone = !cell.checks ? 'bg-gray-200' : cell.failed === cell.checks ? 'bg-red-500' : cell.failed ? 'bg-amber-500' : 'bg-emerald-500';
+          return (
+            <span key={cell.t} onPointerEnter={() => setActive(i)} onPointerDown={() => setActive(i)} className="min-w-0 flex-1 px-px">
+              <span className={`block h-full rounded-[3px] transition-[opacity,transform] ${tone} ${active === null || active === i ? '' : 'opacity-50'} ${active === i ? 'scale-y-110' : ''}`} />
+            </span>
+          );
         })}
       </div>
-      <div className="mt-1 flex justify-between text-xs text-gray-500"><span>24 hours ago</span><span>Now</span></div>
+      <div className="mt-1.5 flex justify-between gap-3 text-[11px] tabular-nums text-gray-500">
+        {c ? <span className="font-medium text-gray-800">{hour(c.t)} – {hour(c.t + size)}: {!c.checks ? 'not monitored' : c.failed ? `${c.failed} of ${c.checks} checks failed` : `all ${c.checks} checks passed`}</span> : <><span>24 hours ago</span><span>Now</span></>}
+      </div>
     </div>
   );
 }
@@ -89,25 +99,31 @@ export default function PartCard({ projectId, part, canManage, onSaved }: {
   const Icon = part.key === 'frontend' ? Globe : Server;
   const s = STATUS[part.status];
   return (
-    <section className="card flex flex-col gap-4 p-5">
-      <div className="flex items-start gap-3">
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white" style={{ background: `var(--viz-${part.key})` }}><Icon size={18} /></span>
-        <div className="min-w-0 flex-1">
-          <h4 className="text-[15px] font-semibold leading-5 text-gray-900">{part.label}</h4>
-          <a href={part.url} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-center gap-1 text-[13px] text-info hover:underline">
-            <span className="truncate">{part.url.replace(/^https?:\/\//, '')}</span><ExternalLink size={12} className="shrink-0" />
-          </a>
+    <div className="grid gap-x-8 gap-y-4 px-5 py-5 @4xl:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)]">
+      <div className="min-w-0">
+        <div className="flex items-start gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white" style={{ background: `var(--viz-${part.key})` }}><Icon size={18} /></span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-[15px] font-semibold leading-5 text-gray-900">{part.label}</h4>
+              <span className={`badge ${s.badge}`}><span className={`h-1.5 w-1.5 rounded-full ${s.dot}`} />{s.label}{part.since && part.status === 'down' ? ` for ${elapsed(part.since)}` : ''}</span>
+            </div>
+            <a href={part.url} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-center gap-1 text-[13px] text-info hover:underline">
+              <span className="truncate">{part.url.replace(/^https?:\/\//, '')}</span><ExternalLink size={12} className="shrink-0" />
+            </a>
+          </div>
         </div>
-        <span className={`badge ${s.badge}`}><span className={`h-1.5 w-1.5 rounded-full ${s.dot}`} />{s.label}{part.since && part.status === 'down' ? ` for ${elapsed(part.since)}` : ''}</span>
+        {part.reason && <p className={`mt-2 text-[13px] leading-5 ${part.status === 'down' ? 'text-danger' : 'text-gray-600'}`}>{part.status === 'up' && 'The last check failed once: '}{part.reason}</p>}
+        <div className="mt-3"><HealthAddress projectId={projectId} part={part} canManage={canManage} onSaved={onSaved} /></div>
       </div>
-      {part.reason && <p className={`text-[13px] leading-5 ${part.status === 'down' ? 'text-danger' : 'text-gray-600'}`}>{part.status === 'up' && 'The last check failed once: '}{part.reason}</p>}
-      <Timeline part={part} />
-      <dl className="grid grid-cols-3 gap-3">
-        {([['Uptime 24 h', percent(part.uptime_24h)], ['Uptime 7 days', percent(part.uptime_7d)], ['Average answer', millis(part.average_ms)]] as const).map(([label, value]) => (
-          <div key={label}><dt className="text-xs text-gray-500">{label}</dt><dd className="text-base font-semibold tabular-nums text-gray-900">{value}</dd></div>
-        ))}
-      </dl>
-      <div className="mt-auto border-t border-gray-100 pt-3"><HealthAddress projectId={projectId} part={part} canManage={canManage} onSaved={onSaved} /></div>
-    </section>
+      <div className="min-w-0 space-y-3">
+        <Timeline part={part} />
+        <dl className="flex flex-wrap gap-x-8 gap-y-2">
+          {([['Uptime 24 h', percent(part.uptime_24h)], ['Uptime 7 days', percent(part.uptime_7d)], ['Average answer', millis(part.average_ms)], ['Last answer', part.status_code ? String(part.status_code) : '—']] as const).map(([label, value]) => (
+            <div key={label}><dt className="text-[11px] text-gray-500">{label}</dt><dd className="text-sm font-semibold tabular-nums text-gray-900">{value}</dd></div>
+          ))}
+        </dl>
+      </div>
+    </div>
   );
 }

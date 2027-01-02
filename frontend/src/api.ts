@@ -768,8 +768,81 @@ export async function getDeploymentResults(deploymentId: string): Promise<Deploy
 
 // ── Reports ──────────────────────────────────────────────────────────────
 
-export async function listReports(projectId: string) {
-  return request(`/projects/${projectId}/reports`);
+export type ReportOutcome = 'deployed' | 'checks_failed' | 'failed' | 'rolled_back' | 'rollback_failed';
+
+export interface ReportRow {
+  id: string;
+  project_id: string;
+  project: string;
+  outcome: ReportOutcome;
+  created_at: string;
+  environment: string | null;
+  region: string | null;
+  duration_seconds: number | null;
+  person: string | null;
+  resources: number | null;
+  cost_low: number | null;
+  cost_high: number | null;
+}
+
+export interface ReportResources {
+  count: number;
+  groups: { key: string; label: string; count: number; items: { name: string; count: number }[] }[];
+}
+
+export interface DeploymentReport {
+  id: string;
+  project_id: string;
+  deployment_id: string | null;
+  project: string;
+  outcome: ReportOutcome;
+  created_at: string;
+  environment: string | null;
+  region: string | null;
+  aws_account: string | null;
+  setup: string;
+  live_url: string | null;
+  person: string | null;
+  approved_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  duration_seconds: number | null;
+  parts: { name: string; kind: string; runs_on: string }[];
+  resources: ReportResources;
+  removed: (ReportResources & { notes: string[] }) | null;
+  cost: { low: number; high: number; currency: string; assumptions: string[] } | null;
+  security: {
+    protected: { title: string; detail: string }[];
+    attention: { level: 'high' | 'medium' | 'low'; title: string; detail: string; fix: string }[];
+  };
+  limitations: string[];
+  checks: { name: string; passed: boolean; url: string | null; detail: string }[];
+  problem: { title: string; reason: string; fix: string } | null;
+  next_steps: { title: string; detail: string }[];
+  /** What became of the deployment since; null for failures and rollbacks. */
+  now: { state: 'live' | 'replaced' | 'changed' | 'rolling_back' | 'rolled_back' | 'rollback_failed' | 'deleted'; at: string | null } | null;
+  monitoring: {
+    since: string; until: string; uptime: number | null; checks: number; failed_checks: number;
+    response: { part: string; ms: number }[];
+    outages: { label: string; error: string | null; started_at: string; ended_at: string | null }[];
+    outage_count: number;
+  } | null;
+}
+
+export const listReports = (): Promise<ReportRow[]> => request('/api/reports');
+export const getReport = (id: string): Promise<DeploymentReport> => request(`/api/reports/${id}`);
+
+/** Saves the report as a PDF, with times in the viewer's time zone. */
+export async function downloadReportPdf(report: DeploymentReport): Promise<void> {
+  const offset = -new Date(report.created_at).getTimezoneOffset();
+  const res = await fetch(`${BASE_URL}/api/reports/${report.id}/pdf?utc_offset=${offset}`, { headers: getAuthHeaders() });
+  if (!res.ok) throw new ApiError('The PDF could not be created. Try again.', res.status);
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${report.project.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'project'}-report-${report.created_at.slice(0, 10)}.pdf`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 // ── Agents ─────────────────────────────────────────────────────────────────
@@ -1051,6 +1124,31 @@ export interface CostOverview {
   deployments: CostDeployment[];
   accounts: Array<ScannedAccount & { resources: BilledResource[] }>;
 }
+
+/** One deployment's monthly cost by AWS service, at AWS list prices. */
+export interface DeploymentCost {
+  id: string;
+  project_id: string;
+  project_name: string;
+  environment: string | null;
+  region: string | null;
+  status: string | null;
+  in_aws: boolean;
+  cost: {
+    total: number; fixed: number; usage: number; max_total: number; copies: number; max_copies: number;
+    services: { key: string; name: string; role: string; amount: number;
+      lines: { label: string; amount: number | null; usage: boolean; formula: string }[] }[];
+    missing: string[];
+  } | null;
+  error: string | null;
+  created_at: string | null;
+  so_far: number | null;
+  estimate_low: number | null;
+  estimate_high: number | null;
+  assumptions: string[];
+}
+
+export const getDeploymentCost = (id: string): Promise<DeploymentCost> => request(`/api/cost/deployments/${id}`);
 
 export async function getCostOverview(): Promise<CostOverview> {
   return request<CostOverview>('/api/cost/overview');

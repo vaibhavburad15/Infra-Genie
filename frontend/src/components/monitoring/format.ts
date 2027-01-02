@@ -27,7 +27,7 @@ export const millis = (value?: number | null) =>
   value == null ? '—' : value >= 1000 ? `${(value / 1000).toFixed(1)} s` : `${Math.round(value)} ms`;
 
 export const dateTime = (value: string | number) =>
-  new Date(value).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  new Date(value).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
 
 export function metric(value: number, unit: MonitorChart['unit']): string {
   if (unit === 'ms') return millis(value);
