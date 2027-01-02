@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Rocket, CheckCircle2, XCircle, Clock, Loader, ChevronRight,
-  AlertTriangle, RefreshCw, Users, Hourglass, ShieldCheck, Eye, Plus,
+  AlertTriangle, RefreshCw, Users, Hourglass, ShieldCheck, Eye, Plus, Trash2,
 } from 'lucide-react';
 import {
   listProjects, listDeployments, listAWSConnections, createDeployment, listRecentCIRuns,
@@ -11,6 +11,7 @@ import {
 import { CIRunsList } from '@/components/ContinuousDeployment';
 import { PageHeader, StatCard, EmptyState, LoadingState } from '@/components/ui';
 import DeploymentFailurePanel from '@/components/DeploymentFailurePanel';
+import DeleteDeploymentDialog from '@/components/DeleteDeploymentDialog';
 
 // ── Props ─────────────────────────────────────────────────────────────────────
 
@@ -98,6 +99,7 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
   const [accountId, setAccountId]     = useState('');
   const [creating, setCreating]       = useState(false);
   const [createError, setCreateError] = useState('');
+  const [deleting, setDeleting]       = useState<Deployment | null>(null);
   // Releases made by GitHub Actions pipelines (outside Infra Genie).
   const [ciRuns, setCiRuns]           = useState<CIRun[]>([]);
 
@@ -303,6 +305,14 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
                 <span className="text-gray-500 text-xs flex items-center gap-1">
                   <Clock size={11} />{timeAgo(dep.created_at)}
                 </span>
+                <button
+                  onClick={() => setDeleting(dep)}
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                  title="Delete deployment"
+                  aria-label={`Delete deployment ${dep.id.slice(0, 8)} of ${projectMap[dep.project_id] || 'project'}`}
+                >
+                  <Trash2 size={14} />
+                </button>
               </div>
             </div>
 
@@ -478,6 +488,18 @@ export default function DeploymentsPage({ onReviewDeployment, onViewResults }: D
           </div>
           <CIRunsList runs={ciRuns} showProject />
         </div>
+      )}
+
+      {deleting && (
+        <DeleteDeploymentDialog
+          deployment={deleting}
+          projectName={projectMap[deleting.project_id]}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            setDeployments((all) => all.filter((d) => d.id !== deleting.id));
+            setDeleting(null);
+          }}
+        />
       )}
 
       {/* ── Create plan modal ── */}

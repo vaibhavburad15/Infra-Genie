@@ -106,13 +106,24 @@ async def init_db():
             "ALTER TABLE deployments ADD COLUMN IF NOT EXISTS plan_created_at TIMESTAMP"))
         await conn.execute(text(
             "ALTER TABLE deployments ADD COLUMN IF NOT EXISTS rollback_details JSON"))
-        # Existing deployments use a PostgreSQL enum; extend it in place.
-        for _deployment_status in (
-            "draft", "planning", "plan_ready", "rejected", "approved", "applying", "deployed",
-            "rolling_back", "rolled_back", "rollback_failed",
+        # Deployment strategy and granular execution state (v5)
+        for _column, _type in (
+            ("strategy_json", "JSON"),
+            ("strategy_digest", "VARCHAR(64)"),
+            ("apply_started_at", "TIMESTAMP"),
+            ("infra_status", "VARCHAR(50)"),
+            ("app_deploy_status", "VARCHAR(50)"),
+            ("verification_status", "VARCHAR(50)"),
+            ("verification_results", "JSON"),
+            ("failure_details", "JSON"),
         ):
             await conn.execute(text(
-                f"ALTER TYPE deploymentstatus ADD VALUE IF NOT EXISTS '{_deployment_status}'"))
+                f"ALTER TABLE deployments ADD COLUMN IF NOT EXISTS {_column} {_type}"))
+        # Existing deployments use a PostgreSQL enum; extend it in place. Driven by
+        # the Python enum so a newly added status can never be missing from the DB.
+        for _deployment_status in DeploymentStatus:
+            await conn.execute(text(
+                f"ALTER TYPE deploymentstatus ADD VALUE IF NOT EXISTS '{_deployment_status.name}'"))
         # Cloud accounts table (AWS cross-account connection)
         await conn.execute(text("""
             CREATE TABLE IF NOT EXISTS cloud_accounts (

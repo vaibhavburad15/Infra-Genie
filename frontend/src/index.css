@@ -294,6 +294,16 @@
   }
 }
 
+/* ── Section colors (project details) ──────────────────────────────────────
+   One color per menu group. Text and tint follow the theme through the tokens. */
+.tone-blue { --tone: var(--text-color-blue-700); --tone-bg: var(--color-blue-50); --tone-line: var(--color-blue-200); --tone-fill: var(--color-blue-600); }
+.tone-orange { --tone: var(--color-accent-700); --tone-bg: var(--color-accent-50); --tone-line: var(--color-accent-200); --tone-fill: var(--color-accent); }
+.tone-teal { --tone: var(--text-color-teal-700); --tone-bg: var(--color-teal-50); --tone-line: var(--color-teal-200); --tone-fill: var(--color-teal-600); }
+
+/* ── Chart colors: one per part of an app, the same in every chart ─────────── */
+:root { --viz-frontend: #257de0; --viz-backend: #f47230; --viz-database: #00b894; }
+.dark { --viz-frontend: #338ced; --viz-backend: #e76624; --viz-database: #00a888; }
+
 /* ── Dark theme (signed-in workspace; class set on <html>, see theme.ts) ──── */
 .dark {
   color-scheme: dark;

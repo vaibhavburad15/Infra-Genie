@@ -224,6 +224,8 @@ worker) stay at the top. Everything else is grouped by area:
 | ------ | ---- | ------------ |
 | | [main.py](backend/main.py) | The main API: login, organizations, projects, deployments, Ansible endpoints. Includes the routers in `api/`. |
 | | [worker.py](backend/worker.py) | Starts the background worker (and makes sure Redis is running). |
+| | [monitor.py](backend/monitor.py) | Starts live monitoring: checks every deployed project every 30 seconds. |
+| `monitoring/` | | The checks, outage rules, and the charts and logs read from CloudWatch. API: [api/monitoring.py](backend/api/monitoring.py). |
 | `core/` | [config.py](backend/core/config.py) | Reads settings from the `.env` file. |
 | | [models.py](backend/core/models.py) | Database tables (User, Project, Deployment, CloudAccount…) and request/response shapes. |
 | | [llm.py](backend/core/llm.py) | Talks to the AI model (with timeouts and a limit on parallel calls). |

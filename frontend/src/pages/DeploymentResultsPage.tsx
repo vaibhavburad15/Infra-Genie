@@ -40,6 +40,7 @@ import {
 import { getDeploymentResults, timeAgo, type DeploymentResults } from '@/api';
 import ContinuousDeploymentPanel from '@/components/ContinuousDeployment';
 import RollbackDialog from '@/components/RollbackDialog';
+import RollbackCheckCard from '@/components/RollbackCheckCard';
 
 // ── Props ─────────────────────────────────────────────────────────────────────
 
@@ -156,7 +157,7 @@ export default function DeploymentResultsPage({
 
   useEffect(() => {
     if (!results) return;
-    if (POLLING_STATUSES.has(results.status)) {
+    if (POLLING_STATUSES.has(results.status) || results.rollback?.check?.status === 'checking') {
       pollRef.current = setTimeout(() => void fetch(true), 5000);
     }
     return () => { if (pollRef.current) clearTimeout(pollRef.current); };
@@ -277,6 +278,15 @@ export default function DeploymentResultsPage({
           results={results}
           onClose={() => setRollbackOpen(false)}
           onStarted={() => { setRollbackOpen(false); void fetch(true); }}
+        />
+      )}
+
+      {['rollback_failed', 'rolled_back'].includes(results.status) && (
+        <RollbackCheckCard
+          deploymentId={deploymentId}
+          status={results.status}
+          check={results.rollback?.check ?? null}
+          onStarted={() => void fetch(true)}
         />
       )}
 

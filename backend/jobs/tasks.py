@@ -48,6 +48,7 @@ except ImportError:  # pragma: no cover
 
 from core.config import settings
 from core.llm import check_llm_health, LLMUnavailableError
+from analysis.service_discovery import build_llm_evidence
 from analysis.static_analysis import analyze_repo_static
 
 sync_engine = create_engine(settings.database_url)
@@ -333,6 +334,7 @@ def task_analyze_project(project_id: str) -> None:
 
         # ── 2. Deterministic static analysis (NO LLM required) ────────────
         log(LOG_KIND_INFO, "Static Analyzer", "Running deterministic project analysis...")
+        source_evidence: dict[str, Any] = {}
         try:
             analysis = analyze_repo_static(str(local_root))
             project.detailed_analysis = analysis
@@ -357,6 +359,11 @@ def task_analyze_project(project_id: str) -> None:
                     "ci_cd": analysis.get("ci_cd", {}),
                     "entry_points": analysis.get("entry_points", [])[:5],
                 }})
+            if analysis.get("services"):
+                log(LOG_KIND_SUCCESS, "Static Analyzer", "Services in the code: " + ", ".join(
+                    f"{s['name']} ({s['type']}, {s['tech']})" for s in analysis["services"]))
+            # Only passed to the LLM, not stored: it contains source code.
+            source_evidence = build_llm_evidence(local_root, analysis.get("services") or [])
             if analysis.get("frameworks"):
                 names = ", ".join(f["name"] for f in analysis["frameworks"])
                 log(LOG_KIND_SUCCESS, "Static Analyzer", "Frameworks: " + names)
@@ -437,6 +444,7 @@ def task_analyze_project(project_id: str) -> None:
                 on_log=on_agent_event,
                 on_llm_token=on_llm_token,
                 infra_profile=project.infra_profile,
+                source_evidence=source_evidence,
             ))
         except LLMUnavailableError as e:
             log(LOG_KIND_ERROR, "InfraGenie", "Agent pipeline failed: " + str(e))
@@ -913,6 +921,7 @@ def task_rollback_deployment(deployment_id: str) -> None:
             return
         details = dict(deployment.rollback_details or {})
         destroyed = list(details.get("destroyed") or [])  # from an earlier partial attempt
+        details.pop("error", None)
         db.commit()  # release the row lock; status keeps other actions out
 
         try:
@@ -931,7 +940,8 @@ def task_rollback_deployment(deployment_id: str) -> None:
 
             _log.info("[ROLLBACK] started | deployment_id=%s", deployment_id)
             env = assume_role_environment(account)
-            destroyed += destroy_infrastructure(terraform_dir, env)
+            destroyed = list(dict.fromkeys(
+                [*destroyed, *destroy_infrastructure(terraform_dir, env)]))
             details["destroyed"] = destroyed
             deployment.rollback_details = dict(details)
             db.commit()
@@ -992,6 +1002,78 @@ def task_rollback_deployment(deployment_id: str) -> None:
         _log.info("[ROLLBACK] success | deployment_id=%s | destroyed=%d", deployment_id, len(destroyed))
     finally:
         db.close()
+
+
+def task_check_rollback(deployment_id: str, check_id: str) -> None:
+    """Ask AWS whether everything a rollback had to remove is really gone.
+
+    Read-only in AWS. The answer is stored in rollback_details["check"]:
+      clean | found (with `remaining`) | unknown (nothing recorded) | error
+    A failed rollback with nothing left is then completed as ROLLED_BACK.
+    """
+    import logging as _log_mod
+    _log = _log_mod.getLogger(__name__)
+
+    from core.models import CIPipeline, CloudAccount, Deployment, DeploymentStatus
+    from deployment.errors import terraform_error_block
+    from deployment.planner import (
+        TerraformError, assume_role_environment, deployment_workspace, surviving_resources,
+    )
+
+    db = _get_sync_session()
+    finish = False
+    try:
+        deployment = db.query(Deployment).filter(Deployment.id == deployment_id).first()
+        if deployment is None or ((deployment.rollback_details or {}).get("check") or {}).get("id") != check_id:
+            return
+        account = db.query(CloudAccount).filter(CloudAccount.id == deployment.cloud_account_id).first()
+        checked: list[str] = []
+        remaining: list[str] = []
+        try:
+            if account is None:
+                raise TerraformError("The connected AWS account no longer exists.")
+            workspace = deployment_workspace(deployment.id)
+            db.commit()  # no open transaction while AWS is queried
+            env = assume_role_environment(account)
+            for folder, label in (("terraform", ""), ("cicd", "cicd: ")):
+                known, left = surviving_resources(workspace / folder, env)
+                checked += [label + a for a in known]
+                remaining += [label + a for a in left]
+            result: dict[str, Any] = {
+                "status": "found" if remaining else "clean" if checked else "unknown",
+                "checked": len(checked), "remaining": remaining,
+            }
+        except Exception as exc:
+            _log.exception("[ROLLBACK] check_failed | deployment_id=%s", deployment_id)
+            db.rollback()
+            result = {"status": "error",
+                      "error": (terraform_error_block(str(exc)) or str(exc)).strip()[:2000]}
+
+        # A rollback may have been started meanwhile: its details win.
+        deployment = (db.query(Deployment).filter(Deployment.id == deployment_id)
+                      .populate_existing().with_for_update().first())
+        details = dict((deployment.rollback_details if deployment else None) or {})
+        if deployment is None or (details.get("check") or {}).get("id") != check_id:
+            db.rollback()
+            return
+        details["check"] = {"id": check_id, **result, "checked_at": datetime.utcnow().isoformat() + "Z"}
+        if result["status"] == "clean" and deployment.status == DeploymentStatus.rollback_failed:
+            finish = True
+            details["job_id"] = check_id
+            details["started_at"] = datetime.utcnow().isoformat() + "Z"
+            details["destroyed"] = list(dict.fromkeys([*(details.get("destroyed") or []), *checked]))
+            deployment.status = DeploymentStatus.rolling_back
+            deployment.error_message = None
+            deployment.updated_at = datetime.utcnow()
+        deployment.rollback_details = details
+        db.commit()
+        _log.info("[ROLLBACK] checked | deployment_id=%s | result=%s | remaining=%d",
+                  deployment_id, result["status"], len(remaining))
+    finally:
+        db.close()
+    if finish:
+        # Nothing is left to destroy: this only clears the state and records the result.
+        task_rollback_deployment(deployment_id)
 
 
 def _record_failure(deployment: Any, error: Any, stage: str,

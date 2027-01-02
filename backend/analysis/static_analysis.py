@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -10,6 +11,10 @@ import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
+
+from analysis.service_discovery import detect_services
+
+logger = logging.getLogger(__name__)
 
 # Files we never read (noise / large).
 SKIP_DIRS = frozenset({
@@ -550,7 +555,14 @@ def analyze_repo_static(source: str) -> dict[str, Any]:
         for e in by_category["db"]
     )
 
+    try:
+        services = detect_services(root)
+    except Exception:  # an odd repository must not cost the rest of the analysis
+        logger.exception("[STATIC] service detection failed")
+        services = []
+
     return {
+        "services": services,
         "summary": {
             "total_files": total_files,
             "source_files": len(src_files),

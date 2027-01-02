@@ -60,6 +60,7 @@ import {
   type DiscoveryResult,
 } from '@/api';
 import AWSConnectWizard from '@/components/AWSConnectWizard';
+import AwsLogo from '@/components/AwsLogo';
 import ProductionReadinessPanel from '@/components/ProductionReadiness';
 import { PageHeader, StatCard, LoadingState } from '@/components/ui';
 
@@ -623,8 +624,8 @@ function AccountCard({
         {/* Identity + actions */}
         <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-orange-100 bg-orange-50 text-[#c2410c] dark:text-orange-700">
-              <Cloud size={20} strokeWidth={1.8} />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-gray-200 bg-white">
+              <AwsLogo className="w-7" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -755,8 +756,8 @@ function NoAccountsState({ onConnect }: { onConnect: () => void }) {
     <section className="card overflow-hidden" aria-labelledby="no-accounts-heading">
       <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
         <div className="flex items-start gap-4">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-primary-100 bg-primary-50 text-primary">
-            <Cloud size={22} strokeWidth={1.75} />
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white">
+            <AwsLogo className="w-7" />
           </div>
           <div>
             <h2 id="no-accounts-heading" className="section-title">No AWS accounts connected</h2>
