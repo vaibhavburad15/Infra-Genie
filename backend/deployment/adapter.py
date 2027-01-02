@@ -157,7 +157,8 @@ def run_verification(
 
         protocol = hc.get("protocol", "http")
         check_path = hc.get("path", "/")
-        port = hc.get("port")
+        # Behind a load balancer the app's own port is private; visitors use port 80.
+        port = None if target == "ecs_fargate" else hc.get("port")
         timeout_total = hc.get("timeout_seconds", _VERIFY_TOTAL)
         expected_status = hc.get("expected_status", 200)
 
@@ -173,6 +174,7 @@ def run_verification(
                 port=port,
                 expected_status=expected_status,
                 timeout_total=timeout_total,
+                any_answer=target in ("ecs_fargate", "ec2"),
             )
         elif protocol == "tcp":
             result = _tcp_health_check(
@@ -282,15 +284,19 @@ def _ansible_settings(workspace: Path) -> Dict[str, Any]:
 
 def _server_app_env(workspace: Path, outputs: Dict[str, Any]) -> Dict[str, str]:
     """App environment for a server deployment: connection strings built from
-    the RDS / DocumentDB endpoints and the credentials the platform put in
-    terraform.tfvars."""
-    from deployment.terraform_templates import MONGO_ENV_NAMES, MONGO_URI_OPTIONS
+    the RDS / DocumentDB endpoints, and the credentials and app secrets the
+    platform put in terraform.tfvars."""
+    from deployment.terraform_templates import APP_SECRET_PREFIX, MONGO_ENV_NAMES, MONGO_URI_OPTIONS
 
-    if not (outputs.get("db_endpoint") or outputs.get("mongodb_endpoint")):
+    path = workspace / "terraform" / "terraform.tfvars"
+    if not path.exists() and not (outputs.get("db_endpoint") or outputs.get("mongodb_endpoint")):
         return {}
-    tfvars = (workspace / "terraform" / "terraform.tfvars").read_text(encoding="utf-8")
+    tfvars = path.read_text(encoding="utf-8")
     values = {k: json.loads(v) for k, v in re.findall(r'^(\w+)\s*=\s*(".*")\s*$', tfvars, re.MULTILINE)}
-    app_env: Dict[str, str] = {}
+    app_env: Dict[str, str] = {
+        name.removeprefix(APP_SECRET_PREFIX).upper(): value
+        for name, value in values.items() if name.startswith(APP_SECRET_PREFIX)
+    }
     if outputs.get("db_endpoint"):
         main_tf = (workspace / "terraform" / "main.tf").read_text(encoding="utf-8")
         mysql = re.search(r'\bengine\s*=\s*"mysql"', main_tf) is not None
@@ -528,14 +534,18 @@ def _http_health_check(
     port: Optional[int],
     expected_status: int,
     timeout_total: int,
+    any_answer: bool = False,
 ) -> Dict[str, Any]:
-    """Probe an HTTP endpoint with retries until timeout_total is exhausted."""
-    if port:
-        url = f"http://{endpoint}:{port}{path}"
-    elif not endpoint.startswith("http"):
-        url = f"http://{endpoint}{path}"
+    """Probe an HTTP endpoint with retries until timeout_total is exhausted.
+
+    `any_answer` accepts every answer that is not a server error, like the load
+    balancer does: many apps have no health page and answer it with 404, while
+    an app that does not run is answered for by the proxy with 502 or 503.
+    """
+    if endpoint.startswith(("http://", "https://")):
+        url = endpoint.rstrip("/") + path  # complete address, including its port
     else:
-        url = endpoint.rstrip("/") + path
+        url = f"http://{endpoint}:{port}{path}" if port else f"http://{endpoint}{path}"
 
     deadline = time.monotonic() + timeout_total
     attempt = 0
@@ -562,6 +572,11 @@ def _http_health_check(
         except urllib.error.HTTPError as e:
             if e.code == expected_status:
                 return {"status": "passed", "url": url, "http_status": e.code, "attempts": attempt}
+            if any_answer and e.code < 500:
+                logger.info("[ADAPTER] http_check_pass | url=%s | attempt=%d | status=%d (no health page)",
+                            url, attempt, e.code)
+                return {"status": "passed", "url": url, "http_status": e.code, "attempts": attempt,
+                        "detail": f"The app is running. It has no health page at {path} (answer {e.code})."}
             last_error = f"HTTP {e.code}"
         except Exception as exc:
             last_error = str(exc)

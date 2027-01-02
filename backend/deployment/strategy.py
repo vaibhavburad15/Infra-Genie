@@ -621,8 +621,8 @@ def _estimate_cost(components: List[DeploymentComponent], profile: str = "basic"
                 "gateway (~$33/mo + data), CloudFront edge, Container Insights."
             )
         elif t == DeploymentTarget.ecs_fargate:
-            low += 12.0; high += 50.0
-            assumptions.append("ECS Fargate: 0.25 vCPU / 512 MB, minimal traffic.")
+            low += 45.0; high += 65.0
+            assumptions.append("ECS Fargate: 0.5 vCPU / 1 GB, with a load balancer and public addresses, light traffic.")
         elif t == DeploymentTarget.s3_cloudfront:
             low += 1.0; high += 10.0
             assumptions.append("S3+CloudFront: 1 GB storage, 10 GB/mo transfer.")

@@ -1,4 +1,4 @@
-import { Activity, ArrowLeft, ChevronRight, FolderGit2, RefreshCw } from 'lucide-react';
+import { Activity, ChevronRight, FolderGit2, RefreshCw } from 'lucide-react';
 import { listMonitoredProjects, type MonitorStatus, type MonitoredProjectRow } from '@/api';
 import { PageHeader, EmptyState, LoadingState, ErrorBanner } from '@/components/ui';
 import ProjectMonitor from '@/components/monitoring/ProjectMonitor';
@@ -73,14 +73,8 @@ export default function MonitoringPage({ projectId, projectName, onOpen, onBack 
   if (!projectId) return <ProjectList onOpen={onOpen} />;
   return (
     <div className="page">
-      <div className="flex items-center gap-3">
-        <button type="button" onClick={onBack} className="btn btn-secondary btn-sm btn-icon shrink-0" aria-label="Back to all projects" title="Back to all projects"><ArrowLeft size={16} /></button>
-        <div className="min-w-0">
-          <h1 className="page-title truncate">{projectName ?? names.data?.find((p) => p.id === projectId)?.name ?? 'Project'}</h1>
-          <p className="page-subtitle">Live monitoring</p>
-        </div>
-      </div>
-      <ProjectMonitor key={projectId} projectId={projectId} />
+      <ProjectMonitor key={projectId} projectId={projectId} onBack={onBack}
+        title={projectName ?? names.data?.find((p) => p.id === projectId)?.name ?? 'Project'} />
     </div>
   );
 }

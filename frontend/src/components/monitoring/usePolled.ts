@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 /**
  * Loads now and again every `seconds`, but only while the browser tab is visible.
- * When `key` changes, late answers for the old key are dropped.
+ * While `paused`, only `reload` and a new key load. When `key` changes, late answers for the old key are dropped.
  */
-export function usePolled<T>(key: string, load: () => Promise<T>, seconds: number) {
+export function usePolled<T>(key: string, load: () => Promise<T>, seconds: number, paused = false) {
   const [state, setState] = useState<{ key: string; data?: T; error?: string }>({ key });
   const [loading, setLoading] = useState(true);
   const latest = useRef(load);
@@ -28,15 +28,21 @@ export function usePolled<T>(key: string, load: () => Promise<T>, seconds: numbe
 
   useEffect(() => {
     void reload();
+    return () => { turn.current++; };
+  }, [reload]);
+  const pausedKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!paused && pausedKey.current === key) void reload(); // catch up at once; a new key loads anyway
+    pausedKey.current = paused ? key : null;
+    if (paused) return;
     const tick = () => { if (!document.hidden) void reload(); };
     const timer = setInterval(tick, seconds * 1000);
     document.addEventListener('visibilitychange', tick);
     return () => {
-      turn.current++;
       clearInterval(timer);
       document.removeEventListener('visibilitychange', tick);
     };
-  }, [reload, seconds]);
+  }, [key, reload, seconds, paused]);
 
   return { data: state.data, isCurrent: state.key === key, error: state.error, loading, reload };
 }

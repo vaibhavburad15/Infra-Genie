@@ -10,12 +10,14 @@ import {
 import {
   listProjects, createProject, deleteProject, analyzeProject, getProject,
   streamProjectLogs, getProjectLogs,
-  uploadProjectFile, timeAgo, parseDate, ForbiddenError,
+  uploadProjectFile, listMonitoredProjects, timeAgo, parseDate, ForbiddenError,
   type Project, type LogEntry, type InfraProfile,
 } from '@/api';
 import { PageHeader, EmptyState, LoadingState, ErrorBanner } from '@/components/ui';
 import ProjectDetails, { ProjectDetailsNav, type DetailSection } from '@/components/project-details/ProjectDetails';
 import { Disclosure, Note } from '@/components/project-details/shared';
+import { OpenAppLink, appLink } from '@/components/monitoring/LiveApps';
+import { usePolled } from '@/components/monitoring/usePolled';
 import { validateZipContents } from '@/zipValidation';
 
 // ── Infrastructure profile ──────────────────────────────────────────────────
@@ -291,6 +293,8 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
   const [nextProfile, setNextProfile] = useState<InfraProfile>(project.infra_profile || 'basic');
   const pollingRef = useRef(false);
   const plan = project.deployment_plan;
+  const live = usePolled(project.id, listMonitoredProjects, 60);
+  const liveUrl = appLink(live.data?.find((p) => p.id === project.id));
 
   // Poll for status change while analyzing — stops as soon as status changes.
   // Keyed on id and status so re-renders mid-poll don't restart the interval,
@@ -443,6 +447,7 @@ function ProjectDrawer({ project, onClose, onRefresh }: {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {liveUrl && <OpenAppLink url={liveUrl} name={project.name} />}
             {project.github_url && (
               <a href={project.github_url} target="_blank" rel="noopener noreferrer" className="btn btn-ghost btn-sm" title={project.github_url}>
                 <ExternalLink size={14} /> Repository

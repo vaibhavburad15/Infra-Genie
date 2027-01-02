@@ -28,7 +28,9 @@ type Page = 'dashboard' | 'projects' | 'deployments' | 'ansible' | 'agents' | 'm
 /** Sub-page state for pages that need a selected-item context. */
 type SubPageState =
   | { page: 'deployment-review' | 'deployment-results'; deploymentId: string; projectName?: string }
-  | { page: 'project-monitoring'; projectId: string; projectName?: string };
+  | { page: 'project-monitoring'; projectId: string; projectName?: string }
+  | { page: 'report'; reportId: string }
+  | { page: 'cost-detail'; deploymentId: string };
 
 const pageMeta: Record<Page, { title: string }> = {
   dashboard: { title: 'Overview' },
@@ -49,7 +51,9 @@ const pageMeta: Record<Page, { title: string }> = {
 // ── URL ⇄ workspace state ────────────────────────────────────────────────────
 // Signed-in URLs look like /workspace/<orgId>/<tab>, with deployment sub-pages
 // at /workspace/<orgId>/deployments/<deploymentId>/(review|results) and one
-// project's monitoring at /workspace/<orgId>/monitoring/<projectId>.
+// project's monitoring at /workspace/<orgId>/monitoring/<projectId>, and one
+// report at /workspace/<orgId>/reports/<reportId>. A deployment's cost is at
+// /workspace/<orgId>/cost/<deploymentId>.
 
 /** URL segment for each page; the dashboard shows as "overview" to match its label. */
 const pageSlug: Record<Page, string> = {
@@ -79,6 +83,12 @@ function buildWorkspacePath(workspaceId: string, page: Page, subPage: SubPageSta
   if (subPage?.page === 'project-monitoring') {
     return `${base}/${pageSlug.monitoring}/${encodeURIComponent(subPage.projectId)}`;
   }
+  if (subPage?.page === 'report') {
+    return `${base}/${pageSlug.reports}/${encodeURIComponent(subPage.reportId)}`;
+  }
+  if (subPage?.page === 'cost-detail') {
+    return `${base}/${pageSlug.cost}/${encodeURIComponent(subPage.deploymentId)}`;
+  }
   if (subPage) {
     const action = subPage.page === 'deployment-results' ? 'results' : 'review';
     return `${base}/${pageSlug.deployments}/${encodeURIComponent(subPage.deploymentId)}/${action}`;
@@ -91,7 +101,7 @@ function parseWorkspacePath(pathname: string): { page: Page; subPage: SubPageSta
   const fallback = { page: 'dashboard' as Page, subPage: null };
   if (!pathname.startsWith(WORKSPACE_PREFIX)) return fallback;
 
-  // ['<orgId>', '<tab>', '<deploymentId or projectId>?', '<action>?']
+  // ['<orgId>', '<tab>', '<deploymentId, projectId or reportId>?', '<action>?']
   const [, tab, deploymentId, action] = pathname.slice(WORKSPACE_PREFIX.length).split('/');
   const page = slugToPage[tab ?? ''];
   if (!page) return fallback;
@@ -107,6 +117,12 @@ function parseWorkspacePath(pathname: string): { page: Page; subPage: SubPageSta
   }
   if (page === 'monitoring' && deploymentId) {
     return { page, subPage: { page: 'project-monitoring', projectId: decodeURIComponent(deploymentId) } };
+  }
+  if (page === 'cost' && deploymentId) {
+    return { page, subPage: { page: 'cost-detail', deploymentId: decodeURIComponent(deploymentId) } };
+  }
+  if (page === 'reports' && deploymentId) {
+    return { page, subPage: { page: 'report', reportId: decodeURIComponent(deploymentId) } };
   }
   return { page, subPage: null };
 }
@@ -210,6 +226,14 @@ function Dashboard({ workspaceId }: { workspaceId: string }) {
     setActivePage('deployments');
   };
 
+  /** Navigate to the live monitoring of one project. */
+  const openProjectMonitoring = (projectId: string, projectName: string) => {
+    setSubPage({ page: 'project-monitoring', projectId, projectName });
+    setActivePage('monitoring');
+  };
+
+  const overview = <DashboardPage onMonitor={openProjectMonitoring} onDeploy={() => handleNavigate('deployments')} />;
+
   /** Close sub-page and return to the parent page. */
   const closeSubPage = () => setSubPage(null);
 
@@ -254,6 +278,10 @@ function Dashboard({ workspaceId }: { workspaceId: string }) {
 
   const crumbs = subPage?.page === 'project-monitoring'
     ? [pageMeta.monitoring.title, subPage.projectName ?? 'Project']
+    : subPage?.page === 'cost-detail'
+    ? [pageMeta.cost.title, 'Cost by service']
+    : subPage?.page === 'report'
+    ? [pageMeta.reports.title, 'Report']
     : subPage
     ? [
         pageMeta.deployments.title,
@@ -284,7 +312,7 @@ function Dashboard({ workspaceId }: { workspaceId: string }) {
     }
 
     switch (activePage) {
-      case 'dashboard': return <DashboardPage />;
+      case 'dashboard': return overview;
       case 'projects': return <ProjectsPage />;
       case 'pipelines': return <PipelinesPage onViewResults={openDeploymentResults} />;
       case 'deployments':
@@ -299,18 +327,34 @@ function Dashboard({ workspaceId }: { workspaceId: string }) {
       case 'monitoring': return (
         <MonitoringPage
           projectId={subPage?.page === 'project-monitoring' ? subPage.projectId : undefined}
-          projectName={subPage?.projectName}
-          onOpen={(projectId, projectName) => setSubPage({ page: 'project-monitoring', projectId, projectName })}
+          projectName={subPage?.page === 'project-monitoring' ? subPage.projectName : undefined}
+          onOpen={openProjectMonitoring}
           onBack={closeSubPage}
         />
       );
       case 'security': return <SecurityPage />;
-      case 'cost': return <CostPage onViewResults={openDeploymentResults} />;
+      case 'cost': return (
+        <CostPage
+          deploymentId={subPage?.page === 'cost-detail' ? subPage.deploymentId : undefined}
+          onOpen={(deploymentId) => setSubPage({ page: 'cost-detail', deploymentId })}
+          onBack={closeSubPage}
+          onViewResults={openDeploymentResults}
+        />
+      );
       case 'insights': return <InsightsPage onNavigate={handleNavigate} onViewResults={openDeploymentResults} />;
-      case 'reports': return <ReportsPage />;
+      case 'reports': return (
+        <ReportsPage
+          reportId={subPage?.page === 'report' ? subPage.reportId : undefined}
+          onOpen={(reportId) => setSubPage({ page: 'report', reportId })}
+          onBack={closeSubPage}
+          onMonitor={openProjectMonitoring}
+          onViewDeployment={openDeploymentResults}
+          onDeploy={() => handleNavigate('deployments')}
+        />
+      );
       case 'settings': return <SettingsPage />;
       case 'cloud-accounts': return <CloudAccountsPage />;
-      default: return <DashboardPage />;
+      default: return overview;
     }
   };
 
@@ -331,7 +375,7 @@ function Dashboard({ workspaceId }: { workspaceId: string }) {
           onOpenMobileNav={() => setMobileNavOpen(true)}
         />
         {/* The single, intentional scroll region for page content. */}
-        <main ref={mainRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
+        <main ref={mainRef} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
           {renderPage()}
         </main>
       </div>

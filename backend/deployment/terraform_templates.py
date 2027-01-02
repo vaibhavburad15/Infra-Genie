@@ -31,6 +31,11 @@ Static hosting modes (context["static_hosting"]):
     AWS has not yet enabled CloudFront, so the API gets no CloudFront
     endpoint either (it is served from the load balancer over HTTP).
 
+One address for site and backend (context["same_origin_paths"]):
+  Some frontends request "/api/..." from their own address. Those paths are
+  then routed to the backend: by the site's CloudFront distribution, or in
+  s3_website mode by Amazon API Gateway, which also provides HTTPS there.
+
 Apply-time choices made for speed:
   * ECS service starts at desired_count = 0; the deploy step scales it to
     the profile's minimum (output ecs_min_tasks) after the image is pushed,
@@ -43,6 +48,7 @@ Apply-time choices made for speed:
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Optional
 
 _RDS_ENGINES = {
@@ -313,9 +319,128 @@ resource "aws_vpc_endpoint" "s3" {{
 
 # ── Static site ───────────────────────────────────────────────────────────────
 
-def _site_block(prefix: str, hosting: str, components: list[str],
-                scalable: bool = False) -> tuple[str, list, dict, str]:
+# Serves index.html for the app's own pages ("/gigs/12"), which are not files.
+# CloudFront's error pages could do that too, but they apply to the backend's
+# answers as well and would turn its 404 into a web page.
+_SPA_FUNCTION = (
+    "function handler(event) { var r = event.request; var f = r.uri.split('/').pop(); var i = f.lastIndexOf('.'); "
+    "var known = ' html htm js mjs css map json txt xml ico png jpg jpeg gif svg webp avif woff woff2 ttf otf eot "
+    "mp4 webm mp3 pdf wasm webmanifest zip csv '; "
+    "if (i < 0 || known.indexOf(' ' + f.slice(i + 1).toLowerCase() + ' ') < 0) { r.uri = '/index.html'; } return r; }"
+)
+
+
+def _cloudfront_function(name: str, label: str, code: str) -> str:
+    return f'''
+resource "aws_cloudfront_function" "{name}" {{
+  name    = "{label}"
+  runtime = "cloudfront-js-2.0"
+  publish = true
+  code    = {json.dumps(code)}
+}}
+'''
+
+
+def _cloudfront_api_routes(prefix: str, api_paths: list[dict[str, Any]], components: list[str]) -> tuple[str, str, list]:
+    """Backend paths inside the site's distribution: (functions, origin and behaviors, specs)."""
+    functions, specs = "", []
+    routes = '''
+  origin {
+    domain_name = aws_lb.app.dns_name
+    origin_id   = "backend"
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "http-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+    }
+  }
+'''
+    for number, entry in enumerate(api_paths, 1):
+        path, association = entry["path"], ""
+        if entry.get("strip"):
+            name = f"strip{number}"
+            code = (f"function handler(event) {{ var r = event.request; "
+                    f"r.uri = r.uri.slice({len(path)}) || '/'; return r; }}")
+            functions += _cloudfront_function(name, f"{prefix}-strip{number}", code)
+            specs.append(_spec("aws_cloudfront_function", name, components, f"Removes {path} before the backend"))
+            association = f'''
+
+    function_association {{
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.{name}.arn
+    }}'''
+        for pattern in (path, f"{path}/*"):
+            routes += f'''
+  ordered_cache_behavior {{
+    path_pattern             = "{pattern}"
+    target_origin_id         = "backend"
+    viewer_protocol_policy   = "redirect-to-https"
+    allowed_methods          = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+    cached_methods           = ["GET", "HEAD"]
+    cache_policy_id          = "{_CACHING_DISABLED}"
+    origin_request_policy_id = "{_ALL_VIEWER_EXCEPT_HOST}"{association}
+  }}
+'''
+    return functions, routes, specs
+
+
+def _gateway(name: str, label: str, routes: list[tuple[str, str]], components: list[str],
+             purpose: str) -> tuple[str, list, str]:
+    """An HTTPS address (API Gateway) that passes each (route, target URL) on."""
+    hcl = f'''
+resource "aws_apigatewayv2_api" "{name}" {{
+  name          = "{label}"
+  protocol_type = "HTTP"
+}}
+
+resource "aws_apigatewayv2_stage" "{name}" {{
+  api_id      = aws_apigatewayv2_api.{name}.id
+  name        = "$default"
+  auto_deploy = true
+}}
+'''
+    specs = [_spec("aws_apigatewayv2_api", name, components, purpose),
+             _spec("aws_apigatewayv2_stage", name, components, "Publishes the address")]
+    for number, (route, target) in enumerate(routes, 1):
+        item = f"{name}{number}"
+        hcl += f'''
+resource "aws_apigatewayv2_integration" "{item}" {{
+  api_id             = aws_apigatewayv2_api.{name}.id
+  integration_type   = "HTTP_PROXY"
+  integration_method = "ANY"
+  integration_uri    = "{target}"
+}}
+
+resource "aws_apigatewayv2_route" "{item}" {{
+  api_id    = aws_apigatewayv2_api.{name}.id
+  route_key = "{route}"
+  target    = "integrations/${{aws_apigatewayv2_integration.{item}.id}}"
+}}
+'''
+        specs += [_spec("aws_apigatewayv2_integration", item, components, f"Target of {route}"),
+                  _spec("aws_apigatewayv2_route", item, components, f"Route {route}")]
+    return hcl, specs, f"${{aws_apigatewayv2_api.{name}.api_endpoint}}"
+
+
+def _site_gateway(prefix: str, api_paths: list[dict[str, Any]], components: list[str]) -> tuple[str, list, str]:
+    """S3 website and backend behind one HTTPS address, without CloudFront."""
+    backend = "http://${aws_lb.app.dns_name}"
+    routes = []
+    for entry in api_paths:
+        kept = "" if entry.get("strip") else entry["path"]
+        routes += [(f"ANY {entry['path']}", f"{backend}{kept or '/'}"),
+                   (f"ANY {entry['path']}/{{proxy+}}", f"{backend}{kept}/{{proxy}}")]
+    # $default receives everything else and keeps the full path.
+    routes.append(("$default", "http://${aws_s3_bucket_website_configuration.site.website_endpoint}"))
+    return _gateway("site", f"{prefix}-site", routes, components, "One HTTPS address for the site and its API")
+
+
+def _site_block(prefix: str, hosting: str, components: list[str], scalable: bool = False,
+                api_paths: Optional[list[dict[str, Any]]] = None) -> tuple[str, list, dict, str]:
     """Bucket + hosting resources. Returns (hcl, specs, outputs, site_url_expr).
+
+    `api_paths` are served by the backend (aws_lb.app) under the site's address.
 
     Both modes use the same bucket address and name prefix, so switching
     modes keeps the existing bucket and only swaps the hosting resources.
@@ -388,7 +513,36 @@ resource "aws_s3_bucket_policy" "site" {
         specs.append(_spec("aws_s3_bucket_website_configuration", "site", components, "S3 website hosting"))
         site_url = "http://${aws_s3_bucket_website_configuration.site.website_endpoint}"
         outputs["website_url"] = f'"{site_url}"'
+        if api_paths:
+            gateway_hcl, gateway_specs, site_url = _site_gateway(prefix, api_paths, components)
+            return hcl + gateway_hcl, specs + gateway_specs, outputs, site_url
         return hcl, specs, outputs, site_url
+
+    api_routes, spa_association = "", ""
+    page_fallback = '''
+  custom_error_response {
+    error_code         = 403
+    response_code      = 200
+    response_page_path = "/index.html"
+  }
+
+  custom_error_response {
+    error_code         = 404
+    response_code      = 200
+    response_page_path = "/index.html"
+  }
+'''
+    if api_paths:
+        functions, api_routes, api_specs = _cloudfront_api_routes(prefix, api_paths, components)
+        hcl += _cloudfront_function("pages", f"{prefix}-pages", _SPA_FUNCTION) + functions
+        specs += [_spec("aws_cloudfront_function", "pages", components, "Serves the app for its page addresses"), *api_specs]
+        page_fallback = ""
+        spa_association = '''
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.pages.arn
+    }'''
 
     hcl += f'''
 resource "aws_s3_bucket_public_access_block" "site" {{
@@ -418,28 +572,16 @@ resource "aws_cloudfront_distribution" "site" {{
     origin_id                = "s3-site"
     origin_access_control_id = aws_cloudfront_origin_access_control.site.id
   }}
-
+{api_routes}
   default_cache_behavior {{
     target_origin_id       = "s3-site"
     viewer_protocol_policy = "redirect-to-https"
     allowed_methods        = ["GET", "HEAD", "OPTIONS"]
     cached_methods         = ["GET", "HEAD"]
     compress               = true
-    cache_policy_id        = "{_CACHING_OPTIMIZED}"
+    cache_policy_id        = "{_CACHING_OPTIMIZED}"{spa_association}
   }}
-
-  custom_error_response {{
-    error_code         = 403
-    response_code      = 200
-    response_page_path = "/index.html"
-  }}
-
-  custom_error_response {{
-    error_code         = 404
-    response_code      = 200
-    response_page_path = "/index.html"
-  }}
-
+{page_fallback}
   restrictions {{
     geo_restriction {{
       restriction_type = "none"
@@ -576,13 +718,30 @@ resource "aws_db_instance" "db" {{
     return hcl, specs, {"db_endpoint": "aws_db_instance.db.address"}
 
 
+# ── Shared: secrets of the app itself (JWT_SECRET, SESSION_SECRET, ...) ──────
+
+APP_SECRET_PREFIX = "app_secret_"  # Terraform variable: app_secret_jwt_secret
+
+
+def _app_secret_variables(context: dict[str, Any]) -> str:
+    """Variables for the app's own secrets; the platform supplies random values."""
+    return "".join(f'''
+variable "{APP_SECRET_PREFIX}{name.lower()}" {{
+  type      = string
+  sensitive = true
+}}
+''' for name in context.get("app_secret_names") or [])
+
+
 # ── Shared: MongoDB (Amazon DocumentDB) ───────────────────────────────────────
 
 # Env names apps commonly read their MongoDB connection string from.
 MONGO_ENV_NAMES = ("MONGODB_URI", "MONGO_URI", "MONGO_URL", "MONGODB_URL")
 # DocumentDB specifics: one replica set "rs0", no retryable writes, users live
 # in the admin database. TLS is disabled by the cluster parameter group.
-MONGO_URI_OPTIONS = "replicaSet=rs0&readPreference=secondaryPreferred&retryWrites=false&authSource=admin"
+# No readPreference: drivers refuse a transaction that does not read from the
+# primary, and apps expect to read what they have just written.
+MONGO_URI_OPTIONS = "replicaSet=rs0&retryWrites=false&authSource=admin"
 
 
 def _documentdb_block(prefix: str, production: bool, client_sg: str,
@@ -863,6 +1022,7 @@ resource "aws_eip" "server" {{
         main_tf += mongo_hcl
         specs += mongo_specs
         outputs.update(mongo_outputs)
+    main_tf += _app_secret_variables(context)  # written to the app environment by Ansible
     return {
         "files": {"main.tf": main_tf + _outputs(outputs), "providers.tf": _providers(context)},
         "resource_specifications": specs,
@@ -1064,7 +1224,13 @@ def render_ecs_fargate(context: dict[str, Any]) -> Optional[dict[str, Any]]:
     # change) the listener must go first.
     api_hcl, api_specs, api_url = "", [], "http://${aws_lb.app.dns_name}"
     if with_frontend:
-        site_hcl, site_specs, site_outputs, site_url = _site_block(prefix, hosting, components, scalable)
+        api_paths = context.get("same_origin_paths") or []
+        site_hcl, site_specs, site_outputs, site_url = _site_block(prefix, hosting, components, scalable, api_paths)
+        if api_paths and hosting == STATIC_HOSTING_S3_WEBSITE:
+            # The site is now HTTPS, and browsers block HTTP requests from it.
+            api_hcl, api_specs, api_url = _gateway(
+                "api", f"{prefix}-api", [("$default", "http://${aws_lb.app.dns_name}")], components,
+                "HTTPS endpoint for the API")
     if hosting == STATIC_HOSTING_CLOUDFRONT and (scalable or with_frontend):
         api_hcl, api_specs, api_url = _api_front(prefix, components)
 
@@ -1088,6 +1254,10 @@ def render_ecs_fargate(context: dict[str, Any]) -> Optional[dict[str, Any]]:
     if mongo:
         mongo_hcl, mongo_specs, mongo_outputs, mongo_uri = _documentdb_block(prefix, production, "app", net, scalable)
         env_vars += [f'{{ name = "{name}", value = "{mongo_uri}" }}' for name in MONGO_ENV_NAMES]
+    env_vars += [
+        f'{{ name = "{name}", value = "${{var.{APP_SECRET_PREFIX}{name.lower()}}}" }}'
+        for name in context.get("app_secret_names") or []
+    ]
     env_block = ",\n        ".join(env_vars)
 
     ecr_extra = ""
@@ -1344,6 +1514,7 @@ resource "aws_ecr_lifecycle_policy" "app" {
         specs += mongo_specs
         outputs.update(mongo_outputs)
 
+    main_tf += _app_secret_variables(context)
     main_tf += api_hcl
     specs += api_specs
     if with_frontend:

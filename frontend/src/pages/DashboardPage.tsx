@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Server, GitBranch, Rocket, XCircle, LayoutDashboard,
          FolderGit2, RefreshCw } from 'lucide-react';
-import { listProjects, getMetricsOverview, timeAgo, parseDate,
+import { listProjects, getMetricsOverview, listMonitoredProjects, timeAgo, parseDate,
          type Project, type MetricsOverview } from '@/api';
 import { PageHeader, StatCard, EmptyState, LoadingState, ErrorBanner } from '@/components/ui';
+import LiveApps from '@/components/monitoring/LiveApps';
+import { usePolled } from '@/components/monitoring/usePolled';
 
 const sc: Record<string, { dot: string; badge: string; label: string }> = {
   pending:   { dot: 'bg-gray-400',                badge: 'badge-neutral', label: 'Pending' },
@@ -14,7 +16,8 @@ const sc: Record<string, { dot: string; badge: string; label: string }> = {
   failed:    { dot: 'bg-red-500',                 badge: 'badge-danger',  label: 'Failed' },
 };
 
-export default function DashboardPage() {
+export default function DashboardPage({ onMonitor, onDeploy }: { onMonitor: (projectId: string, name: string) => void; onDeploy: () => void }) {
+  const live = usePolled('live', listMonitoredProjects, 30);
   const [projects, setProjects] = useState<Project[]>([]);
   const [m, setM] = useState<MetricsOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -35,7 +38,7 @@ export default function DashboardPage() {
         description="Live workspace stats across all projects, deployments, and audits."
         icon={LayoutDashboard}
         actions={
-          <button onClick={load} disabled={loading} className="btn btn-secondary btn-icon" title="Refresh" aria-label="Refresh">
+          <button onClick={() => { void load(); void live.reload(); }} disabled={loading} className="btn btn-secondary btn-icon" title="Refresh" aria-label="Refresh">
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
           </button>
         }
@@ -47,6 +50,7 @@ export default function DashboardPage() {
         <StatCard label="Failed"         value={m?.projects.failed ?? '—'}   icon={XCircle}   tone="danger" />
         <StatCard label="Deployments"    value={m?.deployments.total ?? '—'} icon={GitBranch} tone="accent" />
       </div>
+      <LiveApps projects={live.data} error={live.error} onMonitor={onMonitor} onDeploy={onDeploy} />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <section className="card overflow-hidden lg:col-span-2">
           <div className="card-header"><h2 className="section-title">Recent projects</h2><span className="text-xs text-gray-500">{projects.length} total</span></div>

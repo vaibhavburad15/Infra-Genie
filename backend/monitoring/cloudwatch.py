@@ -106,7 +106,7 @@ class _Chart:
     namespace: str
     metrics: tuple[str, ...]  # added together
     dimensions: tuple[tuple[str, str], ...]
-    stat: str                 # Sum | Average
+    stat: str                 # Sum | Average | p50 | p95
     scale: float = 1.0
     region: Optional[str] = None
 
@@ -129,8 +129,13 @@ def _charts(r: Resources) -> list[_Chart]:
                    "count", metrics=("RequestCount",), stat="Sum", **alb),
             _Chart("errors", "backend", "Server errors", "Requests answered with a 5xx error.",
                    "count", metrics=("HTTPCode_Target_5XX_Count", "HTTPCode_ELB_5XX_Count"), stat="Sum", **alb),
-            _Chart("latency", "backend", "Response time for visitors", "Average time your app took to answer real requests.",
-                   "ms", metrics=("TargetResponseTime",), stat="Average", scale=1000, **alb),
+            # Not the average: a chat request is held open for up to half a minute on
+            # purpose, and a few of them make a fast app look seconds slow.
+            _Chart("latency", "backend", "Typical response time", "Half of all real requests were answered faster than this (median).",
+                   "ms", metrics=("TargetResponseTime",), stat="p50", scale=1000, **alb),
+            _Chart("latency_p95", "backend", "Slowest requests", "95% of real requests were answered faster than this. "
+                   "Live connections such as chat stay open on purpose and count as slow here.",
+                   "ms", metrics=("TargetResponseTime",), stat="p95", scale=1000, **alb),
         ]
     if r.cluster and r.service:
         ecs = dict(namespace="AWS/ECS", dimensions=(("ClusterName", r.cluster), ("ServiceName", r.service)))

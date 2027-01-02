@@ -61,7 +61,8 @@ def _verified_path(strategy: Optional[dict[str, Any]], results: Optional[dict[st
         check = (results or {}).get(comp.get("name"))
         path = (comp.get("health_check") or {}).get("path")
         if (comp.get("target") in _SERVER_TARGETS and isinstance(check, dict)
-                and check.get("status") == "passed" and str(path or "").startswith("/")):
+                and check.get("status") == "passed" and (check.get("http_status") or 200) < 400
+                and str(path or "").startswith("/")):
             return path
     return None
 

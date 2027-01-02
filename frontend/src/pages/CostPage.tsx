@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { DollarSign, PackageX, ReceiptText, RefreshCw, Rocket, Server } from 'lucide-react';
 import { getCostOverview, type CostDeployment, type CostOverview } from '@/api';
+import CostBreakdown from '@/components/cost/CostBreakdown';
 import AccountScans from '@/components/AccountScans';
+import { usdRange } from '@/components/reports/outcome';
 import { PageHeader, StatCard, EmptyState, LoadingState, ErrorBanner } from '@/components/ui';
 
 const STATE: Record<CostDeployment['state'], { label: string; badge: string; note: string }> = {
@@ -13,11 +15,11 @@ const STATE: Record<CostDeployment['state'], { label: string; badge: string; not
 };
 
 const range = (low: number | null, high: number | null) =>
-  high == null ? 'No estimate' : `$${Math.round(low ?? 0)}–$${Math.round(high)}`;
+  high == null ? 'No estimate' : usdRange(low ?? 0, high);
 
 const countHint = (n: number) => `${n} ${n === 1 ? 'deployment' : 'deployments'}, estimate`;
 
-export default function CostPage({ onViewResults }: { onViewResults: (deploymentId: string) => void }) {
+function CostList({ onOpen }: { onOpen: (deploymentId: string) => void }) {
   const [data, setData] = useState<CostOverview | null>(null);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
@@ -37,7 +39,7 @@ export default function CostPage({ onViewResults }: { onViewResults: (deployment
     <div className="page">
       <PageHeader
         title="Cost Intelligence"
-        description="Estimated monthly cost of your deployments, and AWS resources that may be left over."
+        description="What your deployments cost a month. Open one to see the cost of each AWS service."
         icon={DollarSign}
         actions={
           <button onClick={load} disabled={loading} className="btn btn-secondary btn-icon" title="Refresh" aria-label="Refresh">
@@ -74,7 +76,7 @@ export default function CostPage({ onViewResults }: { onViewResults: (deployment
                       <p className="mt-1 text-[13px] leading-5 text-gray-600">{STATE[d.state].note}</p>
                       {d.assumptions.length > 0 && (
                         <details className="mt-1 text-xs text-gray-500">
-                          <summary className="cursor-pointer select-none hover:text-gray-700">What the estimate assumes</summary>
+                          <summary className="cursor-pointer select-none hover:text-gray-700">What this amount is based on</summary>
                           <ul className="mt-1 list-disc space-y-0.5 pl-5 leading-5">
                             {d.assumptions.map((a, i) => <li key={i}>{a}</li>)}
                           </ul>
@@ -86,7 +88,7 @@ export default function CostPage({ onViewResults }: { onViewResults: (deployment
                         {range(d.monthly_usd_low, d.monthly_usd_high)}
                       </p>
                       {d.state !== 'planned' && (
-                        <button onClick={() => onViewResults(d.id)} className="btn btn-secondary btn-sm">Open</button>
+                        <button onClick={() => onOpen(d.id)} className="btn btn-secondary btn-sm" aria-label={`Open the cost of ${d.project_name}`}>Open</button>
                       )}
                     </div>
                   </li>
@@ -94,7 +96,7 @@ export default function CostPage({ onViewResults }: { onViewResults: (deployment
               </ul>
             )}
             <p className="border-t border-gray-100 px-5 py-3 text-xs leading-5 text-gray-500">
-              Rough estimates in US dollars, not your AWS bill. Real charges depend on traffic, storage and region.
+              Estimates in US dollars, not your AWS bill. Real charges depend on traffic and storage.
               See AWS Billing for the exact amount.
             </p>
           </section>
@@ -136,4 +138,12 @@ export default function CostPage({ onViewResults }: { onViewResults: (deployment
       ) : null}
     </div>
   );
+}
+
+export default function CostPage({ deploymentId, onOpen, onBack, onViewResults }: {
+  deploymentId?: string; onOpen: (deploymentId: string) => void; onBack: () => void; onViewResults: (deploymentId: string) => void;
+}) {
+  return deploymentId
+    ? <CostBreakdown key={deploymentId} deploymentId={deploymentId} onBack={onBack} onViewDeployment={() => onViewResults(deploymentId)} />
+    : <CostList onOpen={onOpen} />;
 }

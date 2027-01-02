@@ -1,147 +1,110 @@
-import { useEffect, useState } from 'react';
-import { FileText, Calendar, RefreshCw } from 'lucide-react';
+import { useState } from 'react';
+import { ChevronRight, FileText, RefreshCw, SearchX } from 'lucide-react';
+import { listReports, timeAgo, type ReportOutcome, type ReportRow } from '@/api';
 import { PageHeader, EmptyState, LoadingState, ErrorBanner } from '@/components/ui';
-import { listProjects, listReports, timeAgo, parseDate, type Project } from '@/api';
+import ReportView from '@/components/reports/ReportView';
+import { OUTCOME, fullDate, usdRange } from '@/components/reports/outcome';
+import { duration } from '@/components/monitoring/format';
+import { usePolled } from '@/components/monitoring/usePolled';
 
-interface Report {
-  id: string;
-  project_id: string;
-  deployment_id: string | null;
-  report_type: string;
-  content: any;
-  insights: string | null;
-  created_at: string;
+const FILTERS: { key: string; label: string; outcomes: ReportOutcome[] }[] = [
+  { key: 'all', label: 'All', outcomes: Object.keys(OUTCOME) as ReportOutcome[] },
+  { key: 'deployed', label: 'Deployed', outcomes: ['deployed', 'checks_failed'] },
+  { key: 'failed', label: 'Failed', outcomes: ['failed', 'rollback_failed'] },
+  { key: 'rollbacks', label: 'Rollbacks', outcomes: ['rolled_back', 'rollback_failed'] },
+];
+
+function Row({ report, onOpen }: { report: ReportRow; onOpen: () => void }) {
+  const o = OUTCOME[report.outcome];
+  return (
+    <tr onClick={onOpen} className="cursor-pointer border-t border-gray-100 transition-colors hover:bg-gray-50">
+      <td className="px-5 py-3.5">
+        <button type="button" className="text-left font-medium text-gray-900 hover:underline" onClick={(e) => { e.stopPropagation(); onOpen(); }}>{report.project}</button>
+        <p className="text-xs text-gray-500"><span className="capitalize">{report.environment}</span>{report.region && `, ${report.region}`}</p>
+      </td>
+      <td className="px-3 py-3.5">
+        <span className={`badge ${o.badge}`}><span className={`h-1.5 w-1.5 rounded-full ${o.dot}`} />{o.label}</span>
+        <p className="mt-1 text-xs text-gray-500 md:hidden">{timeAgo(report.created_at)}</p>
+      </td>
+      <td className="hidden whitespace-nowrap px-3 py-3.5 tabular-nums text-gray-600 md:table-cell" title={timeAgo(report.created_at)}>{fullDate(report.created_at)}</td>
+      <td className="hidden whitespace-nowrap px-3 py-3.5 text-right tabular-nums text-gray-800 lg:table-cell">{report.duration_seconds == null ? '—' : duration(report.duration_seconds * 1000)}</td>
+      <td className="hidden px-3 py-3.5 text-right tabular-nums text-gray-800 lg:table-cell">{report.resources == null ? '—' : report.outcome.startsWith('roll') ? `${report.resources} removed` : report.resources}</td>
+      <td className="hidden whitespace-nowrap px-3 py-3.5 text-right tabular-nums text-gray-800 md:table-cell">{report.cost_high == null ? '—' : usdRange(report.cost_low ?? 0, report.cost_high)}</td>
+      <td className="w-10 pr-4 text-gray-400"><ChevronRight size={16} /></td>
+    </tr>
+  );
 }
 
-const typeColors: Record<string, string> = {
-  monitoring:  'badge-info',
-  security:    'badge-danger',
-  cost:        'badge-success',
-  telemetry:   'badge-warning',
-};
-
-export default function ReportsPage() {
-  const [reports, setReports] = useState<Report[]>([]);
-  const [projectMap, setProjectMap] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [expanded, setExpanded] = useState<string | null>(null);
-
-  const load = async () => {
-    try {
-      setLoading(true);
-      setError('');
-      const ps: Project[] = await listProjects();
-      const map: Record<string, string> = {};
-      ps.forEach((p) => { map[p.id] = p.name; });
-      setProjectMap(map);
-
-      const all: Report[] = [];
-      await Promise.all(
-        ps.map(async (p) => {
-          try {
-            const rs = await listReports(p.id) as Report[];
-            all.push(...rs);
-          } catch { /* no reports */ }
-        })
-      );
-      all.sort((a, b) => parseDate(b.created_at).getTime() - parseDate(a.created_at).getTime());
-      setReports(all);
-    } catch (e: any) {
-      setError(e.message || 'Failed to load reports');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { load(); }, []);
-
+function ReportList({ onOpen, onDeploy }: { onOpen: (reportId: string) => void; onDeploy: () => void }) {
+  const { data, error, loading, reload } = usePolled('reports', listReports, 60);
+  const [filter, setFilter] = useState('all');
+  const [project, setProject] = useState('');
+  const projects = [...new Map((data ?? []).map((r) => [r.project_id, r.project]))];
+  const mine = (data ?? []).filter((r) => !project || r.project_id === project);
+  const shown = mine.filter((r) => FILTERS.find((f) => f.key === filter)!.outcomes.includes(r.outcome));
   return (
     <div className="page">
       <PageHeader
         title="Reports"
-        description="Reports are generated automatically once deployment execution is live."
+        description="Every deployment and rollback gets a report by itself when it ends. Open one to read it or save it as a PDF."
         icon={FileText}
         actions={
-          <button onClick={load} disabled={loading} className="btn btn-secondary btn-icon" title="Refresh" aria-label="Refresh">
+          <button onClick={() => void reload()} disabled={loading} className="btn btn-secondary btn-icon" title="Refresh" aria-label="Refresh">
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
           </button>
         }
       />
-
-      {loading && <div className="card"><LoadingState label="Loading reports…" /></div>}
-
-      {error && !loading && (
-        <ErrorBanner
-          message={error}
-          action={<button onClick={load} className="btn btn-secondary btn-sm">Retry</button>}
-        />
-      )}
-
-      {!loading && !error && (
-        <section className="card overflow-hidden">
-          <div className="card-header">
-            <h2 className="section-title">All reports</h2>
-            <span className="text-xs text-gray-500">{reports.length} report{reports.length !== 1 ? 's' : ''}</span>
-          </div>
-
-          {reports.length === 0 ? (
-            <EmptyState
-              icon={FileText}
-              title="No reports yet"
-              description="Deployment execution is in progress — reports will be generated automatically once provisioning is live."
-            />
-          ) : (
-            <div className="divide-y divide-gray-100">
-              {reports.map((r) => (
-                <div key={r.id}>
-                  <button
-                    className="flex w-full items-center gap-4 px-5 py-3 text-left transition-colors hover:bg-gray-50"
-                    onClick={() => setExpanded(expanded === r.id ? null : r.id)}
-                    aria-expanded={expanded === r.id}
-                  >
-                    <div className="w-9 h-9 rounded-lg bg-primary-50 flex items-center justify-center flex-shrink-0">
-                      <FileText size={16} className="text-primary" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-gray-800 text-sm font-medium">{projectMap[r.project_id] || r.project_id}</p>
-                      <p className="text-gray-500 text-xs font-mono">{r.id.slice(0, 12)}…</p>
-                    </div>
-                    <span className={`badge capitalize ${typeColors[r.report_type] || 'badge-neutral'}`}>
-                      {r.report_type}
-                    </span>
-                    <span className="text-gray-500 text-xs items-center gap-1 flex-shrink-0 hidden sm:flex">
-                      <Calendar size={12} />{timeAgo(r.created_at)}
-                    </span>
-                  </button>
-
-                  {expanded === r.id && (
-                    <div className="px-5 pb-4 bg-gray-50 border-t border-gray-100">
-                      {r.insights && (
-                        <div className="mt-3">
-                          <p className="text-gray-500 text-[10px] uppercase tracking-wider mb-1.5 font-semibold">AI Insights</p>
-                          <p className="text-gray-700 text-xs leading-relaxed whitespace-pre-wrap">{r.insights}</p>
-                        </div>
-                      )}
-                      {r.content && (
-                        <div className="mt-3">
-                          <p className="text-gray-500 text-[10px] uppercase tracking-wider mb-1.5 font-semibold">Report Data</p>
-                          <pre className="text-[10px] text-gray-600 bg-white rounded-lg p-3 overflow-x-auto max-h-48 border border-gray-100">
-                            {JSON.stringify(r.content, null, 2)}
-                          </pre>
-                        </div>
-                      )}
-                      {!r.insights && !r.content && (
-                        <p className="text-gray-400 text-xs mt-3 italic">No content available for this report.</p>
-                      )}
-                    </div>
-                  )}
-                </div>
+      {error && <ErrorBanner message={error} action={<button type="button" onClick={() => void reload()} className="btn btn-secondary btn-sm">Retry</button>} />}
+      {!data ? (!error && <div className="card"><LoadingState label="Loading reports…" /></div>) : data.length === 0 ? (
+        <div className="card"><EmptyState icon={FileText} title="No reports yet" description="Deploy a project. Its report then appears here by itself, with the cost, security and health checks of that deployment."
+          action={<button type="button" onClick={onDeploy} className="btn btn-primary btn-sm">Go to Deployments</button>} /></div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1 rounded-[10px] border border-line bg-surface p-1" role="group" aria-label="Show reports">
+              {FILTERS.map((f) => (
+                <button key={f.key} type="button" aria-pressed={filter === f.key} onClick={() => setFilter(f.key)}
+                  className={`rounded-md px-3 py-1 text-[13px] font-medium transition-colors ${filter === f.key ? 'bg-primary-50 text-primary' : 'text-gray-600 hover:bg-gray-50'}`}>
+                  {f.label} <span className="tabular-nums opacity-70">{mine.filter((r) => f.outcomes.includes(r.outcome)).length}</span>
+                </button>
               ))}
             </div>
-          )}
-        </section>
+            {projects.length > 1 && (
+              <select value={project} onChange={(e) => setProject(e.target.value)} className="input w-auto max-w-full" aria-label="Project">
+                <option value="">All projects</option>
+                {projects.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            )}
+          </div>
+          <div className="card overflow-hidden">
+            {shown.length === 0 ? <EmptyState icon={SearchX} title="No reports match" description="Choose another result or project." /> : (
+              <table className="w-full text-left text-sm">
+                <thead className="bg-gray-50 text-xs text-gray-500">
+                  <tr>
+                    <th className="px-5 py-2.5 font-medium">Project</th>
+                    <th className="px-3 py-2.5 font-medium">Result</th>
+                    <th className="hidden px-3 py-2.5 font-medium md:table-cell">Finished</th>
+                    <th className="hidden px-3 py-2.5 text-right font-medium lg:table-cell">Duration</th>
+                    <th className="hidden px-3 py-2.5 text-right font-medium lg:table-cell">AWS resources</th>
+                    <th className="hidden px-3 py-2.5 text-right font-medium md:table-cell">Est. monthly cost</th>
+                    <th><span className="sr-only">Open</span></th>
+                  </tr>
+                </thead>
+                <tbody>{shown.map((r) => <Row key={r.id} report={r} onOpen={() => onOpen(r.id)} />)}</tbody>
+              </table>
+            )}
+          </div>
+        </>
       )}
     </div>
   );
+}
+
+export default function ReportsPage({ reportId, onOpen, onBack, onMonitor, onViewDeployment, onDeploy }: {
+  reportId?: string; onOpen: (reportId: string) => void; onBack: () => void; onMonitor: (projectId: string, name: string) => void;
+  onViewDeployment: (deploymentId: string) => void; onDeploy: () => void;
+}) {
+  return reportId
+    ? <ReportView key={reportId} reportId={reportId} onBack={onBack} onMonitor={onMonitor} onViewDeployment={onViewDeployment} />
+    : <ReportList onOpen={onOpen} onDeploy={onDeploy} />;
 }

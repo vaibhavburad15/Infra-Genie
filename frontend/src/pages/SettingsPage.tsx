@@ -58,8 +58,6 @@ export default function SettingsPage() {
     try { await api.requestEmailOtp({ email: inviteEmail }).catch(() => {});
       // Org invite requires recipient to exist; we surface that as an error
       // from the route. If they're not registered yet, prompt them to sign up.
-      try { await api.listReports(inviteEmail); /* placeholder */ }
-      catch {}
       setOk('Invite sent (they must register an account first).'); setInviteEmail('');
     } catch (e: any) { setErr(e.message); }
   };

@@ -1282,9 +1282,15 @@ _PLATFORM_OWNED_VARIABLES = frozenset({
 })
 
 
+def _platform_owned(variable: str) -> bool:
+    from deployment.terraform_templates import APP_SECRET_PREFIX
+    return variable in _PLATFORM_OWNED_VARIABLES or variable.startswith(APP_SECRET_PREFIX)
+
+
 def _existing_credentials(terraform_dir: Path) -> dict[str, Any]:
-    """Database credentials already in use by this deployment. Planning again
-    must keep them: a new password would modify the database that exists."""
+    """Credentials already in use by this deployment. Planning again must keep
+    them: a new password would modify the database that exists, and a new app
+    secret would sign every user out."""
     tfvars = terraform_dir / "terraform.tfvars"
     if not (terraform_dir / "terraform.tfstate").exists() or not tfvars.exists():
         return {}
@@ -1292,7 +1298,7 @@ def _existing_credentials(terraform_dir: Path) -> dict[str, Any]:
         name: json.loads(value)
         for name, value in re.findall(
             r'^(\w+)\s*=\s*(".*")\s*$', tfvars.read_text(encoding="utf-8"), re.MULTILINE)
-        if name in _PLATFORM_OWNED_VARIABLES
+        if _platform_owned(name)
     }
 
 
@@ -1356,11 +1362,15 @@ def _terraform_variable_values(source: str, project_name: str, region: str,
     # Credentials are always supplied by the platform, even when generated
     # Terraform declares a default: a model-chosen default such as "admin" is
     # a reserved RDS master username, and a default password would be guessable.
+    from deployment.terraform_templates import APP_SECRET_PREFIX
     values: dict[str, Any] = {}
     for match in re.finditer(r'\bvariable\s+"([^"]+)"\s*\{(.*?)\n\}', source, re.DOTALL):
         name, body = match.group(1), match.group(2)
-        if re.search(r"\bdefault\s*=", body) and name not in _PLATFORM_OWNED_VARIABLES:
+        if re.search(r"\bdefault\s*=", body) and not _platform_owned(name):
             continue
+        if name.startswith(APP_SECRET_PREFIX):
+            import secrets
+            values[name] = secrets.token_hex(32)
         if name in defaults and defaults[name] is not None:
             values[name] = defaults[name]
     return values
@@ -1460,7 +1470,12 @@ def _application_requirements(
     )
     port = str(container_app(applications).get("port") or "")
     container_port = int(port) if port.isdigit() else 8000
+    facts = artifacts.get("source_facts") or {}
+    runs_server = bool(targets & {"ecs_fargate", "ec2"})
     return {
+        "app_secret_names": list(facts.get("secret_names") or []) if runs_server else [],
+        "same_origin_paths": (
+            list(facts.get("api_paths") or []) if {"ecs_fargate", "s3_cloudfront"} <= targets else []),
         "required_data_services": sorted(data_services),
         "required_outputs": required_outputs,
         "container_port": container_port,
@@ -1527,6 +1542,8 @@ def terraform_reuse_key(context: dict[str, Any]) -> str:
         "static_hosting": context.get("static_hosting"),
         "production": None if scalable else environment == "production",
     }
+    # Only known at plan time; left out when empty so other projects keep their key.
+    payload.update({key: context[key] for key in ("app_secret_names", "same_origin_paths") if context.get(key)})
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, default=str).encode()
     ).hexdigest()
@@ -1545,6 +1562,8 @@ def reusable_terraform(artifact: Any, context: dict[str, Any]) -> tuple[dict[str
     if artifact.get("reuse_key") != terraform_reuse_key(context):
         return None, "deployment requirements changed since analysis"
     files = artifact.get("files") or {}
+    if any("readPreference=secondary" in source for source in files.values() if isinstance(source, str)):
+        return None, "its MongoDB address breaks database transactions"
     if any('data "aws_vpc" "default"' in source for source in files.values() if isinstance(source, str)):
         from deployment.terraform_templates import has_default_vpc
         if not has_default_vpc(context):
