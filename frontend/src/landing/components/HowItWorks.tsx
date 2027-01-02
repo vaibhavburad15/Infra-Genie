@@ -7,6 +7,9 @@ import { useScrollScene } from '../lib/useScrollScene';
 const WIDTH = 1200;
 const HEIGHT = 560;
 const MIDDLE = 285;
+/** Width of the container, in the same units as the road, and its smallest size in px. */
+const TRUCK = 180;
+const TRUCK_MIN = 76;
 
 /** The infinity loop from the logo: a point on the road for t in 0 to 1. */
 function roadAt(t: number): [number, number] {
@@ -40,6 +43,7 @@ export default function HowItWorks() {
       const r = road.current.getBoundingClientRect();
       const b = box.current.getBoundingClientRect();
       const scale = Math.min(r.width / WIDTH, r.height / HEIGHT);
+      if (truck.current) truck.current.style.width = `${Math.max(TRUCK_MIN, TRUCK * scale)}px`;
       fit.current = {
         scale,
         x: r.left - b.left + (r.width - WIDTH * scale) / 2,

@@ -19,7 +19,7 @@ export default function Navbar() {
   useEffect(() => {
     const onScroll = () => {
       const y = window.scrollY;
-      setSolid(y > window.innerHeight * 0.15 || (window.innerWidth <= 1080 && y > 20));
+      setSolid(y > window.innerHeight * 0.15 || (window.innerWidth <= 1400 && y > 20));
       if (Math.abs(y - lastY.current) > 6) {
         setAway(y > lastY.current && y > window.innerHeight * 0.4);
         lastY.current = y;

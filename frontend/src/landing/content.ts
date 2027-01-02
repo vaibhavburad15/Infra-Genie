@@ -10,7 +10,7 @@ import wheel from './art/wheel.webp';
 export interface Wish {
   wish: string;
   answer: string;
-  /** Length of the string the tag hangs from, in px. */
+  /** Length of the string the tag hangs from, in px on a tall screen; shorter screens scale it down. */
   drop: number;
   /** Resting angle in degrees. */
   tilt: number;

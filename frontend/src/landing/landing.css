@@ -77,7 +77,8 @@ html:has(.ig-landing) {
     --copper: #c97d4a;
     --rust: #a4552a;
     --rule: #15305233;
-    --gut: max(4vw, 20px);
+    /* One left edge for every section; content stops widening at 1920px. */
+    --gut: max(4vw, 20px, (100vw - 1920px) / 2 + 76px);
     --show: Rakkas, 'Rockwell Extra Bold', Georgia, serif;
     --text: Figtree, 'Segoe UI', system-ui, sans-serif;
     --code: 'Spline Sans Mono', Consolas, monospace;
@@ -129,7 +130,7 @@ html:has(.ig-landing) {
     font-size: clamp(54px, 8.1vw, 136px);
   }
   h2 {
-    font-size: clamp(42px, 5.6vw, 92px);
+    font-size: clamp(42px, 5vw, 84px);
   }
   h3 {
     font-family: var(--show);
@@ -154,8 +155,6 @@ html:has(.ig-landing) {
   }
   .wrap {
     width: 100%;
-    max-width: 1480px;
-    margin: auto;
     padding-inline: var(--gut);
   }
   .skip {
@@ -299,7 +298,8 @@ html:has(.ig-landing) {
     transform: translateY(-4px) rotate(-45deg);
   }
 
-  @media (min-width: 1081px) {
+  /* Light links need the whole menu to sit on the brown; below this it would reach the paper. */
+  @media (min-width: 1401px) {
     .nav:not(.solid) nav {
       color: var(--sheet);
     }
@@ -384,6 +384,7 @@ html:has(.ig-landing) {
     pointer-events: auto;
   }
   .lead h1 {
+    font-size: clamp(54px, min(7.4vw, 15svh), 128px);
     max-width: 6.1em;
   }
   .pitch {
@@ -481,7 +482,7 @@ html:has(.ig-landing) {
   }
   .tag .t {
     min-height: 390px;
-    padding: 92px 32px 30px;
+    padding: 88px 32px 30px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -544,38 +545,60 @@ html:has(.ig-landing) {
     position: sticky;
     top: 0;
     height: 100svh;
-    padding: clamp(84px, 13vh, 130px) 0 0;
+    padding: clamp(92px, 12svh, 130px) 0 clamp(28px, 6svh, 64px);
+    display: flex;
+    flex-direction: column;
+  }
+  &.live .wishes h2 {
+    font-size: clamp(42px, min(5vw, 10svh), 84px);
+    max-width: none;
   }
   &.live .rope {
     display: block;
   }
   &.live .line {
-    margin-top: clamp(20px, 5vh, 60px);
+    margin-block: auto;
     width: max-content;
     will-change: transform;
   }
   &.live .line ul {
     flex-wrap: nowrap;
-    gap: 64px;
-    padding: 0 var(--gut) 0 34vw;
+    gap: 56px;
+    padding: 0 var(--gut);
   }
+  /* Strings, tags and type all shrink with the screen, so a whole tag is always in view. */
   &.live .tag {
+    --s: calc(var(--drop) * min(1px, 0.1svh));
+    flex-basis: min(360px, 78vw);
     margin-top: var(--s);
+  }
+  &.live .tag .t {
+    min-height: clamp(270px, 48svh, 460px);
+    padding-top: clamp(76px, 12svh, 96px);
+    padding-bottom: clamp(20px, 4svh, 34px);
+    gap: 16px;
+  }
+  &.live .tag q {
+    font-size: clamp(27px, 4.6svh, 36px);
   }
 
   /* 3 agents */
+  /* Pinned sections fill the screen, so menu links land on their very top. */
+  &.live :is(.agents, .loop) {
+    scroll-margin-top: -80px;
+  }
   .agents .stage {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     min-height: 100svh;
   }
   .who {
-    padding: 104px 4vw 40px var(--gut);
+    padding: clamp(84px, 12svh, 120px) 4vw clamp(16px, 5svh, 56px) var(--gut);
     display: flex;
     flex-direction: column;
   }
   .who h2 {
-    font-size: clamp(40px, 4.4vw, 72px);
+    font-size: clamp(38px, min(4.4vw, 8svh), 72px);
   }
   .who > p {
     max-width: 34em;
@@ -583,10 +606,10 @@ html:has(.ig-landing) {
   }
   .agentlist {
     margin-top: auto;
-    padding-top: 28px;
+    padding-top: clamp(14px, 3svh, 28px);
   }
   .agentlist button {
-    font: 400 clamp(31px, min(3.3vw, 5.6vh), 56px)/1.06 var(--show);
+    font: 400 clamp(26px, min(3.3vw, 4.7svh), 54px)/1.06 var(--show);
     background: none;
     border: 0;
     padding: 0;
@@ -709,7 +732,7 @@ html:has(.ig-landing) {
     position: relative;
     background: var(--navy);
     color: var(--sheet);
-    padding: clamp(70px, 9vw, 150px) 0;
+    padding: clamp(64px, 6.5vw, 116px) 0;
     margin-block: 80px;
   }
   .plan .wrap {
@@ -774,7 +797,7 @@ html:has(.ig-landing) {
     position: relative;
     background: var(--grain) var(--sheet);
     color: var(--navy);
-    padding: clamp(22px, 3vw, 46px);
+    padding: clamp(22px, 2.5vw, 42px);
     transform: rotate(1.4deg);
     box-shadow: 14px 18px 0 #0b1c33;
   }
@@ -797,7 +820,7 @@ html:has(.ig-landing) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 2px 16px;
-    padding: 13px 0;
+    padding: 11px 0;
     border-bottom: 1px solid var(--rule);
   }
   .sheet code {
@@ -922,8 +945,6 @@ html:has(.ig-landing) {
     padding: 96px var(--gut) 40px;
     display: flex;
     flex-direction: column;
-    max-width: 1480px;
-    margin: auto;
   }
   .loop h2 {
     max-width: 11em;
@@ -951,7 +972,7 @@ html:has(.ig-landing) {
   }
   .truck {
     position: absolute;
-    width: 19%;
+    width: 180px;
     left: 0;
     top: 0;
     display: none;
@@ -973,7 +994,12 @@ html:has(.ig-landing) {
     position: sticky;
     top: 0;
     height: 100svh;
-    padding-top: clamp(82px, 11vh, 110px);
+    padding-top: clamp(92px, 12svh, 130px);
+    padding-bottom: clamp(12px, 3svh, 40px);
+  }
+  &.live .loop h2 {
+    font-size: clamp(42px, min(5vw, 10svh), 84px);
+    max-width: none;
   }
   &.live .truck {
     display: block;
@@ -991,8 +1017,8 @@ html:has(.ig-landing) {
   &.live .stops {
     display: block;
     position: relative;
-    height: 150px;
-    margin-top: 8px;
+    height: 132px;
+    margin-top: 12px;
     flex: none;
   }
   &.live .stops li {
@@ -1018,19 +1044,19 @@ html:has(.ig-landing) {
     position: relative;
     background: var(--brown);
     color: var(--sheet);
-    padding: clamp(80px, 9vw, 140px) 0 clamp(60px, 7vw, 110px);
+    padding: clamp(64px, 6vw, 110px) 0 clamp(56px, 5.5vw, 96px);
     margin-block: 90px;
     overflow-x: clip;
   }
   .keys h2 {
-    font-size: min(13.4vw, 232px);
-    line-height: 0.86;
+    font-size: clamp(52px, 10.5vw, 200px);
+    line-height: 0.9;
     white-space: nowrap;
   }
   .key {
-    width: min(76vw, 1180px);
+    width: min(58vw, 1040px);
     max-width: none;
-    margin: -3vw 0 -1vw auto;
+    margin: -2.5vw var(--gut) 0 auto;
     transform: rotate(-4deg);
   }
   .keys {
@@ -1045,8 +1071,6 @@ html:has(.ig-landing) {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 30px 56px;
     width: 100%;
-    max-width: 1480px;
-    margin: auto;
   }
   .facts b {
     display: block;
@@ -1238,11 +1262,14 @@ html:has(.ig-landing) {
   .word {
     font: 400 20.5vw/0.8 var(--show);
     white-space: nowrap;
-    padding: 0.12em var(--gut) 0;
-    margin-bottom: -0.03em;
+    padding: 0.12em var(--gut) clamp(20px, 4svh, 40px);
     display: flex;
     justify-content: space-between;
     overflow: hidden;
+  }
+  /* Cancels the space built into the I, so it lines up with the text above. */
+  .word span:first-child {
+    margin-left: -0.036em;
   }
   .word span:last-child {
     color: var(--copper);
@@ -1262,10 +1289,12 @@ html:has(.ig-landing) {
     margin-top: 20px;
   }
 
-  @media (max-width: 1080px) {
+  @media (max-width: 1400px) {
     .nav {
       background: var(--grain) var(--paper);
     }
+  }
+  @media (max-width: 1080px) {
     .nav nav {
       gap: 20px;
     }
@@ -1360,13 +1389,16 @@ html:has(.ig-landing) {
     }
     &.live .line ul {
       gap: 34px;
-      padding-left: var(--gut);
     }
-    .tag {
+    .tag,
+    &.live .tag {
       flex-basis: min(290px, 78vw);
     }
     .tag q {
       font-size: 29px;
+    }
+    &.live .tag q {
+      font-size: clamp(25px, 4.2svh, 31px);
     }
     .tag .t {
       min-height: 350px;
@@ -1428,9 +1460,6 @@ html:has(.ig-landing) {
     &.live .stops {
       height: 170px;
     }
-    .truck {
-      width: 25%;
-    }
     .facts,
     .versus {
       grid-template-columns: minmax(0, 1fr);
@@ -1448,6 +1477,176 @@ html:has(.ig-landing) {
     .end .wrap img {
       order: -1;
       width: 74%;
+    }
+  }
+  /* Desktop: each of these sections is sized from the screen height too, so it fits in one view. */
+  @media (min-width: 901px) {
+    .plan {
+      padding-block: clamp(56px, min(6.5vw, 9svh), 116px);
+      scroll-margin-top: -40px;
+    }
+    .plan h2,
+    .runs h2,
+    .end h2 {
+      font-size: clamp(42px, min(5vw, 9svh), 84px);
+    }
+    .keys {
+      padding-block: clamp(56px, 8svh, 110px) clamp(48px, 7svh, 96px);
+      scroll-margin-top: -40px;
+    }
+    .keys h2 {
+      font-size: clamp(52px, min(10.5vw, 20svh), 200px);
+    }
+    .key {
+      width: min(58vw, 100svh, 1040px);
+    }
+    .runs {
+      padding-top: 24px;
+    }
+    .runs h2 {
+      max-width: none;
+    }
+    .versus {
+      margin-top: clamp(24px, 4.5svh, 48px);
+    }
+    .end {
+      padding-top: clamp(48px, 8svh, 96px);
+    }
+    .end .wrap {
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+    }
+    .end .wrap img {
+      justify-self: end;
+      width: auto;
+      max-height: 36svh;
+    }
+    .word {
+      font-size: min(20.5vw, 43svh);
+    }
+    .end .wrap nav {
+      padding-top: clamp(10px, 2svh, 26px);
+    }
+  }
+  /* The picture sits beside the title instead of above it. */
+  @media (min-width: 1101px) {
+    .versus article {
+      grid-template: 'name pic' 1fr 'about pic' auto 'specs specs' auto / minmax(0, 1fr) auto;
+      column-gap: 24px;
+      padding: clamp(24px, 2.4vw, 44px);
+    }
+    .versus h3 {
+      grid-area: name;
+      align-self: end;
+      font-size: clamp(40px, min(4.4vw, 9svh), 76px);
+    }
+    .versus article > p {
+      grid-area: about;
+      font-size: 18px;
+    }
+    .versus dl {
+      grid-area: specs;
+      margin-top: clamp(16px, 3svh, 30px);
+    }
+    .versus dl div {
+      padding: clamp(8px, 1.3svh, 12px) 0;
+    }
+    .versus .pic {
+      grid-area: pic;
+      height: min(28svh, 14vw);
+      margin: 0;
+      justify-content: flex-end;
+    }
+    .versus .pic img,
+    .versus .big .pic img {
+      height: 100%;
+      margin: 0;
+    }
+    .versus article:not(.big) .pic img {
+      height: 78%;
+    }
+  }
+  @media (min-width: 901px) and (max-height: 820px) {
+    .say p {
+      margin-top: 14px;
+    }
+    .stages {
+      margin-top: 20px;
+      font-size: 18px;
+    }
+    .stages li {
+      padding-block: 5px;
+    }
+    .stages li::before {
+      top: 11px;
+    }
+    .stages li:not(:last-child)::after {
+      top: 30px;
+    }
+    .sheet {
+      padding: 26px 32px;
+    }
+    .sheet header {
+      padding-bottom: 8px;
+    }
+    .sheet header b {
+      font-size: 32px;
+    }
+    .sheet li {
+      padding: 7px 0;
+    }
+    .sheet code,
+    .sheet li span {
+      font-size: 15px;
+    }
+    .sum {
+      padding: 10px 0 8px;
+      line-height: 1.35;
+    }
+    .sum > b {
+      font-size: 48px;
+    }
+    .sheet label {
+      min-height: 44px;
+    }
+    .sign {
+      margin-top: 8px;
+      min-height: 50px;
+    }
+    .sign .cta {
+      min-height: 50px;
+    }
+    .mark {
+      font-size: 48px;
+      border-width: 5px;
+      right: 4%;
+      bottom: 5%;
+    }
+  }
+  /* short laptop windows */
+  @media (min-width: 901px) and (max-height: 700px) {
+    &.live .hero .stage {
+      min-height: 0;
+    }
+    .lead {
+      padding-top: 96px;
+      gap: 20px;
+    }
+    &.live .who > p,
+    &.live .agentlist .more p {
+      font-size: 16px;
+      line-height: 1.45;
+    }
+    &.live .who > p {
+      margin-top: 10px;
+    }
+    &.live .agentlist .files {
+      padding-bottom: 8px;
+    }
+  }
+  /* short phones */
+  @media (max-width: 900px) and (max-height: 700px) {
+    &.live .agents .stage {
+      grid-template-rows: 24svh minmax(0, 1fr);
     }
   }
   @media (max-width: 600px) {

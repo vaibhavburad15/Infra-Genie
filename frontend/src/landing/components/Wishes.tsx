@@ -54,7 +54,7 @@ export default function Wishes() {
               <li
                 key={w.wish}
                 className="tag"
-                style={{ '--s': `${w.drop}px` } as CSSProperties}
+                style={{ '--drop': w.drop } as CSSProperties}
                 ref={(el) => {
                   tags.current[i] = el;
                 }}
